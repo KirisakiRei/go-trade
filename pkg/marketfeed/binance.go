@@ -12,8 +12,15 @@ import (
 	"ila-engine/pkg/indicators"
 )
 
+const (
+	binanceSpotKlinesURL    = "https://api.binance.com/api/v3/klines"
+	binanceFuturesKlinesURL = "https://fapi.binance.com/fapi/v1/klines"
+)
+
 type BinanceProvider struct {
-	client *http.Client
+	client  *http.Client
+	baseURL string
+	name    string
 }
 
 func NewBinanceProvider() *BinanceProvider {
@@ -21,10 +28,27 @@ func NewBinanceProvider() *BinanceProvider {
 		client: &http.Client{
 			Timeout: 10 * time.Second,
 		},
+		baseURL: binanceSpotKlinesURL,
+		name:    "binance_paxg",
+	}
+}
+
+// NewBinanceFuturesProvider mengambil klines USD-M Perpetual Futures (/fapi/v1/klines)
+// agar level harga sinyal crypto selaras dengan harga eksekusi Futures.
+func NewBinanceFuturesProvider() *BinanceProvider {
+	return &BinanceProvider{
+		client: &http.Client{
+			Timeout: 10 * time.Second,
+		},
+		baseURL: binanceFuturesKlinesURL,
+		name:    "binance_futures",
 	}
 }
 
 func (p *BinanceProvider) Name() string {
+	if p.name != "" {
+		return p.name
+	}
 	return "binance_paxg"
 }
 
@@ -95,7 +119,11 @@ func (p *BinanceProvider) FetchCandles(ctx context.Context, symbol string, timef
 		return nil, fmt.Errorf("timeframe Binance tidak dikenal: %q", timeframe)
 	}
 
-	url := fmt.Sprintf("https://api.binance.com/api/v3/klines?symbol=%s&interval=%s&limit=%d", binanceSymbol, interval, limit)
+	base := p.baseURL
+	if base == "" {
+		base = binanceSpotKlinesURL
+	}
+	url := fmt.Sprintf("%s?symbol=%s&interval=%s&limit=%d", base, binanceSymbol, interval, limit)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

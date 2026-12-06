@@ -22,8 +22,9 @@ import (
 // NAS100 dari ICMARKETS). Penetapan itu dikirim Runner lewat Subscribe dan
 // disimpan di sini sebagai penimpa (override) per simbol.
 type MultiFeedProvider struct {
-	tv      *TradingViewProvider
-	binance *BinanceProvider
+	tv             *TradingViewProvider
+	binance        *BinanceProvider
+	binanceFutures *BinanceProvider
 
 	mu    sync.RWMutex
 	feeds map[string]string
@@ -31,9 +32,10 @@ type MultiFeedProvider struct {
 
 func NewMultiFeedProvider() *MultiFeedProvider {
 	return &MultiFeedProvider{
-		tv:      NewTradingViewProvider(),
-		binance: NewBinanceProvider(),
-		feeds:   make(map[string]string),
+		tv:             NewTradingViewProvider(),
+		binance:        NewBinanceProvider(),
+		binanceFutures: NewBinanceFuturesProvider(),
+		feeds:          make(map[string]string),
 	}
 }
 
@@ -99,10 +101,12 @@ func (p *MultiFeedProvider) FetchCandles(ctx context.Context, symbol string, tim
 		minExpected = limit
 	}
 
-	// Feed pilihan admin diprioritaskan. Binance ditangani terpisah karena
-	// protokolnya berbeda dengan TradingView.
-	if feed := p.SymbolFeed(sym); feed == "BINANCE" {
-		return p.fetchBinance(ctx, sym, timeframe, limit, minExpected)
+	// Feed pilihan admin diprioritaskan. Binance Spot & Futures ditangani terpisah
+	// karena protokolnya berbeda dengan TradingView.
+	if feed := p.SymbolFeed(sym); feed == "BINANCE_FUTURES" {
+		return p.fetchBinanceProvider(ctx, p.binanceFutures, sym, timeframe, limit, minExpected)
+	} else if feed == "BINANCE" {
+		return p.fetchBinanceProvider(ctx, p.binance, sym, timeframe, limit, minExpected)
 	}
 
 	// 1. Sumber utama: TradingView, memakai feed pilihan admin bila ada.
@@ -131,7 +135,11 @@ func (p *MultiFeedProvider) FetchCandles(ctx context.Context, symbol string, tim
 }
 
 func (p *MultiFeedProvider) fetchBinance(ctx context.Context, sym, timeframe string, limit, minExpected int) ([]indicators.Candle, error) {
-	candles, err := p.binance.FetchCandles(ctx, sym, timeframe, limit)
+	return p.fetchBinanceProvider(ctx, p.binance, sym, timeframe, limit, minExpected)
+}
+
+func (p *MultiFeedProvider) fetchBinanceProvider(ctx context.Context, prov *BinanceProvider, sym, timeframe string, limit, minExpected int) ([]indicators.Candle, error) {
+	candles, err := prov.FetchCandles(ctx, sym, timeframe, limit)
 	if err == nil && len(candles) >= minExpected {
 		return candles, nil
 	}
@@ -139,6 +147,22 @@ func (p *MultiFeedProvider) fetchBinance(ctx context.Context, sym, timeframe str
 		err = fmt.Errorf("candle Binance tidak lengkap: %d dari %d", len(candles), minExpected)
 	}
 	return nil, err
+}
+
+// IsCryptoFeed menandai sumber feed bursa kripto yang aktif 24/7.
+func IsCryptoFeed(feed string) bool {
+	switch NormalizeFeed(feed) {
+	case "BINANCE", "BINANCE_FUTURES", "BYBIT", "OKX":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsCryptoSymbol menandai instrumen kripto (ekspor dari isCryptoSymbol agar
+// komponen engine seperti gate jam pasar memakai satu aturan yang sama).
+func IsCryptoSymbol(symbol string) bool {
+	return isCryptoSymbol(normalizeSymbol(symbol))
 }
 
 // NormalizeFeed menyeragamkan nama feed menjadi huruf besar tanpa spasi.
@@ -150,15 +174,16 @@ func normalizeSymbol(symbol string) string {
 	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(symbol), "/", ""))
 }
 
-// isCryptoSymbol menandai instrumen yang benar-benar tersedia di Binance.
-// Daftar ini sengaja eksplisit: menebak dari akhiran "USD" akan membuat
-// EURUSD dianggap kripto.
+// isCryptoSymbol menandai instrumen yang benar-benar tersedia di bursa kripto.
+// Daftar ini sengaja eksplisit untuk akhiran "USD" agar EURUSD tidak dianggap
+// kripto, sementara pasangan berakhiran "USDT" selalu merupakan kripto.
 func isCryptoSymbol(sym string) bool {
+	if len(sym) > 4 && strings.HasSuffix(sym, "USDT") {
+		return true
+	}
 	switch sym {
-	case "BTCUSD", "BTCUSDT", "ETHUSD", "ETHUSDT",
-		"BNBUSD", "BNBUSDT", "SOLUSD", "SOLUSDT",
-		"XRPUSD", "XRPUSDT", "ADAUSD", "ADAUSDT",
-		"DOGEUSD", "DOGEUSDT", "PAXGUSD", "PAXGUSDT":
+	case "BTCUSD", "ETHUSD", "BNBUSD", "SOLUSD",
+		"XRPUSD", "ADAUSD", "DOGEUSD", "PAXGUSD":
 		return true
 	default:
 		return false

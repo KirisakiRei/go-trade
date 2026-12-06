@@ -11,6 +11,7 @@ import (
 	"ila-engine/internal/market"
 	"ila-engine/internal/signal"
 	"ila-engine/pkg/ila"
+	"ila-engine/pkg/marketfeed"
 )
 
 // Publisher menerbitkan sinyal untuk satu strategi.
@@ -129,14 +130,14 @@ func (p *Publisher) Scan(ctx context.Context) {
 		return
 	}
 
-	if market.StateOf(now.Weekday(), now.Hour()) != market.Open {
-		// Pasar tutup: tidak ada evaluasi baru. Sinyal yang sudah terbit
-		// dibiarkan sampai TTL-nya habis.
-		p.expireAll(now)
-		return
-	}
+	marketOpen := market.StateOf(now.Weekday(), now.Hour()) == market.Open
 
+	evaluated := make([]string, 0, len(symbols))
 	for _, symbol := range symbols {
+		if !marketOpen && !p.isSymbol24x7(symbol) {
+			continue
+		}
+		evaluated = append(evaluated, symbol)
 		for _, pair := range p.pairsFor(symbol) {
 			key := signal.Key(symbol, pair.HTF, pair.LTF)
 			p.mu.Lock()
@@ -150,8 +151,27 @@ func (p *Publisher) Scan(ctx context.Context) {
 		}
 	}
 
-	p.catatDenyut(now, symbols)
+	if len(evaluated) == 0 {
+		// Pasar tutup dan tidak ada simbol 24/7: tidak ada evaluasi baru.
+		// Sinyal yang sudah terbit dibiarkan sampai TTL-nya habis.
+		p.expireAll(now)
+		return
+	}
+
+	p.catatDenyut(now, evaluated)
 	p.expireAll(now)
+}
+
+// isSymbol24x7 mengembalikan true untuk simbol kripto yang pasarnya buka 24/7,
+// baik melalui penetapan feed bursa kripto dari admin maupun nama simbolnya.
+func (p *Publisher) isSymbol24x7(symbol string) bool {
+	if marketfeed.IsCryptoFeed(p.reg.WantedFeed(symbol)) {
+		return true
+	}
+	if p.feed != nil && marketfeed.IsCryptoFeed(p.feed.FeedFor(symbol)) {
+		return true
+	}
+	return marketfeed.IsCryptoSymbol(symbol)
 }
 
 // catatDenyut menulis satu baris ringkasan per menit: simbol yang dipantau,

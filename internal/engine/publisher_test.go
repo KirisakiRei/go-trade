@@ -416,3 +416,37 @@ func TestScanTidakMenerbitkanUlangCISDBreakYangSama(t *testing.T) {
 		t.Fatalf("CISD BreakTime yang sama tidak boleh diterbitkan ulang, terkirim = %d", len(*got))
 	}
 }
+
+func TestScanAkhirPekanHanyaEvaluasiKripto(t *testing.T) {
+	// Sabtu 12:00 UTC: pasar forex tutup, pasar crypto buka 24/7.
+	sabtu := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
+
+	reg := NewRegistry()
+	var got []Signal
+	reg.Add(Subscriber{
+		ID:          "runner-ila-2.0",
+		Symbols:     map[string]struct{}{"XAUUSD": {}, "BTCUSDT": {}, "SOLUSD": {}},
+		SymbolFeeds: map[string]string{"BTCUSDT": "BINANCE_FUTURES"},
+		Send:        func(s Signal) { got = append(got, s) },
+	})
+	eval := &fakeEvaluator{
+		strategy: "ila-2.0",
+		pairs:    []Pair{{HTF: "H4", LTF: "M15"}},
+		results:  map[string]*Result{"H4|M15": readyResult()},
+	}
+	pub := NewPublisher(eval, reg, Version{Engine: "test", Strategy: "ila-2.0"}, discards()).
+		WithClock(func() time.Time { return sabtu })
+
+	pub.Scan(context.Background())
+
+	seen := map[string]bool{}
+	for _, s := range got {
+		seen[s.Symbol] = true
+	}
+	if seen["XAUUSD"] {
+		t.Fatal("XAUUSD (non-crypto) tidak boleh dievaluasi saat akhir pekan")
+	}
+	if !seen["BTCUSDT"] || !seen["SOLUSD"] {
+		t.Fatalf("BTCUSDT & SOLUSD (crypto 24/7) seharusnya tetap dievaluasi saat akhir pekan, got=%v", seen)
+	}
+}
