@@ -8,6 +8,8 @@ package engine
 import (
 	"sort"
 	"sync"
+
+	"ila-engine/pkg/marketfeed"
 )
 
 // PairPolicy adalah kebijakan pasangan timeframe untuk satu simbol.
@@ -167,6 +169,9 @@ func (r *Registry) WantedPairs(symbol string) ([]Pair, bool) {
 // membaca konfigurasi yang sama dari database platform, sehingga nilainya
 // praktis selalu seragam.
 func (r *Registry) WantedFeed(symbol string) string {
+	if _, inlineFeed := marketfeed.SplitTarget(symbol); inlineFeed != "" {
+		return inlineFeed
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -302,13 +307,24 @@ func (r *Registry) Symbols() []string {
 	return out
 }
 
-// Broadcast mengirim sinyal ke pelanggan yang memantau simbol tersebut.
+// Broadcast mengirim sinyal ke pelanggan yang memantau simbol (atau FEED:SIMBOL) tersebut.
 func (r *Registry) Broadcast(sig Signal) int {
+	qualified := ""
+	if sig.FeedSource != "" {
+		qualified = marketfeed.NormalizeFeed(sig.FeedSource) + ":" + sig.Symbol
+	}
+
 	r.mu.RLock()
 	targets := make([]*Subscriber, 0, len(r.subs))
 	for _, s := range r.subs {
 		if _, ok := s.Symbols[sig.Symbol]; ok {
 			targets = append(targets, s)
+			continue
+		}
+		if qualified != "" {
+			if _, ok := s.Symbols[qualified]; ok {
+				targets = append(targets, s)
+			}
 		}
 	}
 	r.mu.RUnlock()

@@ -450,3 +450,54 @@ func TestScanAkhirPekanHanyaEvaluasiKripto(t *testing.T) {
 		t.Fatalf("BTCUSDT & SOLUSD (crypto 24/7) seharusnya tetap dievaluasi saat akhir pekan, got=%v", seen)
 	}
 }
+
+func TestScanMultiServerSimbolSamaParalel(t *testing.T) {
+	reg := NewRegistry()
+	var got []Signal
+	reg.Add(Subscriber{
+		ID: "runner-ila-2.0",
+		Symbols: map[string]struct{}{
+			"OANDA:NZDUSD":            {},
+			"ICMARKETS:NZDUSD":        {},
+			"BINANCE_FUTURES:BTCUSDT": {},
+		},
+		Send: func(s Signal) { got = append(got, s) },
+	})
+	eval := &fakeEvaluator{
+		strategy: "ila-2.0",
+		pairs:    []Pair{{HTF: "H4", LTF: "M15"}},
+		results:  map[string]*Result{"H4|M15": readyResult()},
+	}
+	pub := NewPublisher(eval, reg, Version{Engine: "test", Strategy: "ila-2.0"}, discards()).
+		WithClock(func() time.Time { return jamBuka })
+
+	pub.Scan(context.Background())
+
+	if len(got) != 3 {
+		t.Fatalf("jumlah sinyal = %d, ingin 3 (OANDA:NZDUSD, ICMARKETS:NZDUSD, BINANCE_FUTURES:BTCUSDT)", len(got))
+	}
+
+	seen := map[string]string{}
+	ids := map[string]bool{}
+	for _, s := range got {
+		if len(s.ID) > 64 {
+			t.Fatalf("signal ID melebihi 64 karakter: %q (%d)", s.ID, len(s.ID))
+		}
+		if ids[s.ID] {
+			t.Fatalf("signal ID bentrok antar server: %q", s.ID)
+		}
+		ids[s.ID] = true
+		seen[s.FeedSource+":"+s.Symbol] = s.ID
+	}
+	for _, want := range []string{"OANDA:NZDUSD", "ICMARKETS:NZDUSD", "BINANCE_FUTURES:BTCUSDT"} {
+		if seen[want] == "" {
+			t.Fatalf("sinyal %s tidak terbit, dapat=%v", want, seen)
+		}
+	}
+
+	// Snapshot harus cocok dengan target berkualifikasi feed maupun simbol polos.
+	snap := pub.Snapshot([]string{"OANDA:NZDUSD"})
+	if len(snap) != 1 || snap[0].Symbol != "NZDUSD" || snap[0].FeedSource != "OANDA" {
+		t.Fatalf("Snapshot(OANDA:NZDUSD) = %+v, ingin tepat 1 sinyal NZDUSD/OANDA", snap)
+	}
+}

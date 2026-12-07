@@ -59,6 +59,8 @@ var correlationMap = map[string]string{
 	"XAUUSD": "XAGUSD",
 	"EURUSD": "GBPUSD",
 	"USTEC":  "US500",
+	"NAS100": "US500",
+	"US100":  "US500",
 }
 
 // ila3Evaluator membungkus evaluator sequence ILA 3.0.
@@ -116,15 +118,20 @@ func (e *ila3Evaluator) Evaluate(symbol, htf, ltf string) (*Result, error) {
 		return nil, fmt.Errorf("candle LTF %s: %w", preset.LTF, err)
 	}
 
-	corrSym := correlationMap[symbol]
+	baseSym, inlineFeed := marketfeed.SplitTarget(symbol)
+	corrSym := correlationMap[baseSym]
 	var corrCandles []indicators.Candle
 	if corrSym != "" {
+		corrTarget := corrSym
+		if inlineFeed != "" {
+			corrTarget = inlineFeed + ":" + corrSym
+		}
 		// Pembanding SMT boleh gagal: evaluator menanganinya sebagai tanpa SMT.
-		corrCandles, _ = e.feed.FetchCandles(ctx, corrSym, preset.MTF, 40)
+		corrCandles, _ = e.feed.FetchCandles(ctx, corrTarget, preset.MTF, 40)
 	}
 
 	setup := e.eval.EvaluateSequence(hCandles, mCandles, lCandles, corrCandles,
-		preset.HTF, preset.MTF, preset.LTF, symbol, corrSym)
+		preset.HTF, preset.MTF, preset.LTF, baseSym, corrSym)
 	if setup == nil {
 		return nil, nil
 	}

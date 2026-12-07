@@ -80,4 +80,20 @@ func TestMultiFeedBinanceFuturesAndCryptoDetection(t *testing.T) {
 	if futuresHits != 1 || len(candles) < 10 {
 		t.Fatalf("futuresHits=%d len=%d, ingin hit 1x dengan >=10 candle", futuresHits, len(candles))
 	}
+
+	// Inline target "FEED:SYMBOL" & auto-default *USDT -> BINANCE_FUTURES
+	sym, feed := SplitTarget("OANDA:NZDUSD")
+	if sym != "NZDUSD" || feed != "OANDA" {
+		t.Fatalf("SplitTarget(OANDA:NZDUSD) = (%q, %q)", sym, feed)
+	}
+	if got := mf.FeedFor("OANDA:NZDUSD"); got != "OANDA" {
+		t.Fatalf("FeedFor(OANDA:NZDUSD) = %q, ingin OANDA", got)
+	}
+	if got := mf.FeedFor("ETHUSDT"); got != "BINANCE_FUTURES" {
+		t.Fatalf("FeedFor(ETHUSDT) = %q, ingin BINANCE_FUTURES", got)
+	}
+	candles2, err := mf.FetchCandles(context.Background(), "BINANCE_FUTURES:BTCUSDT", "M15", 10)
+	if err != nil || futuresHits != 2 || len(candles2) < 10 {
+		t.Fatalf("FetchCandles inline BINANCE_FUTURES gagal: err=%v hits=%d len=%d", err, futuresHits, len(candles2))
+	}
 }

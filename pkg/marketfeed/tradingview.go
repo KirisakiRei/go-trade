@@ -102,9 +102,23 @@ var feedAliases = map[string]map[string]string{
 		"SPX":   "SPX500",
 	},
 	"ICMARKETS": {
-		"GER40": "DE40",
-		"USOIL": "XTIUSD",
-		"WTI":   "XTIUSD",
+		"GER40":  "DE40",
+		"USOIL":  "XTIUSD",
+		"WTI":    "XTIUSD",
+		"NAS100": "USTEC",
+	},
+	"OANDA": {
+		"NAS100": "NAS100USD",
+		"USTEC":  "NAS100USD",
+		"US500":  "SPX500USD",
+		"US30":   "US30USD",
+	},
+	"PEPPERSTONE": {
+		"USTEC": "NAS100",
+	},
+	"CAPITALCOM": {
+		"USTEC": "NAS100",
+		"US500": "SPX500",
 	},
 }
 

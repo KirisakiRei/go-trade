@@ -74,15 +74,32 @@ func (p *MultiFeedProvider) SymbolFeed(symbol string) string {
 	return p.feeds[sym]
 }
 
-// FeedFor mengembalikan feed efektif untuk satu simbol: pilihan admin bila ada,
-// jika tidak pemetaan bawaan (BINANCE untuk kripto, FOREXCOM untuk sisanya).
+// SplitTarget memisahkan target berformat "FEED:SYMBOL" (mis. "OANDA:NZDUSD",
+// "BINANCE_FUTURES:BTCUSDT") menjadi simbol bersih dan nama feed.
+// Bila tanpa titik dua (format lama, mis. "XAUUSD"), feed dikembalikan kosong.
+func SplitTarget(raw string) (symbol, feed string) {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if idx := strings.IndexByte(s, ':'); idx > 0 && idx < len(s)-1 {
+		return normalizeSymbol(s[idx+1:]), NormalizeFeed(s[:idx])
+	}
+	return normalizeSymbol(s), ""
+}
+
+// FeedFor mengembalikan feed efektif untuk satu simbol: feed inline (FEED:SYM),
+// pilihan admin bila ada, jika tidak pemetaan bawaan (BINANCE untuk kripto, FOREXCOM untuk sisanya).
 //
 // Nilai ini ikut dikirim pada setiap sinyal agar dashboard bisa menampilkan
 // chart dari feed yang sama persis.
 func (p *MultiFeedProvider) FeedFor(symbol string) string {
-	sym := normalizeSymbol(symbol)
+	sym, inlineFeed := SplitTarget(symbol)
+	if inlineFeed != "" {
+		return inlineFeed
+	}
 	if feed := p.SymbolFeed(sym); feed != "" {
 		return feed
+	}
+	if len(sym) > 4 && strings.HasSuffix(sym, "USDT") {
+		return "BINANCE_FUTURES"
 	}
 	if isCryptoSymbol(sym) {
 		return "BINANCE"
@@ -91,7 +108,7 @@ func (p *MultiFeedProvider) FeedFor(symbol string) string {
 }
 
 func (p *MultiFeedProvider) FetchCandles(ctx context.Context, symbol string, timeframe string, limit int) ([]indicators.Candle, error) {
-	sym := normalizeSymbol(symbol)
+	sym, inlineFeed := SplitTarget(symbol)
 
 	minExpected := 50
 	if isMonthlyTF(timeframe) || isQuarterlyTF(timeframe) {
@@ -101,16 +118,22 @@ func (p *MultiFeedProvider) FetchCandles(ctx context.Context, symbol string, tim
 		minExpected = limit
 	}
 
-	// Feed pilihan admin diprioritaskan. Binance Spot & Futures ditangani terpisah
-	// karena protokolnya berbeda dengan TradingView.
-	if feed := p.SymbolFeed(sym); feed == "BINANCE_FUTURES" {
+	// Feed inline (multi-server paralel) atau feed pilihan admin diprioritaskan.
+	// Binance Spot & Futures ditangani terpisah karena protokolnya berbeda dengan TradingView.
+	feed := inlineFeed
+	if feed == "" {
+		feed = p.SymbolFeed(sym)
+	}
+	if feed == "" && len(sym) > 4 && strings.HasSuffix(sym, "USDT") {
+		feed = "BINANCE_FUTURES"
+	}
+	if feed == "BINANCE_FUTURES" {
 		return p.fetchBinanceProvider(ctx, p.binanceFutures, sym, timeframe, limit, minExpected)
 	} else if feed == "BINANCE" {
 		return p.fetchBinanceProvider(ctx, p.binance, sym, timeframe, limit, minExpected)
 	}
 
-	// 1. Sumber utama: TradingView, memakai feed pilihan admin bila ada.
-	feed := p.SymbolFeed(sym)
+	// 1. Sumber utama: TradingView, memakai feed terpilih bila ada.
 	candles, err := p.tv.FetchCandlesWithFeed(ctx, sym, feed, timeframe, limit)
 	if err == nil && len(candles) >= minExpected {
 		return candles, nil
@@ -122,7 +145,7 @@ func (p *MultiFeedProvider) FetchCandles(ctx context.Context, symbol string, tim
 
 	// Instrumen non-kripto tidak punya padanan di Binance. Mengembalikan error
 	// lebih benar daripada mengevaluasi candle instrumen lain.
-	if !isCryptoSymbol(sym) {
+	if !isCryptoSymbol(sym) || (feed != "" && !IsCryptoFeed(feed)) {
 		return nil, fmt.Errorf("candle %s %s gagal diambil: %w", sym, timeframe, tvErr)
 	}
 

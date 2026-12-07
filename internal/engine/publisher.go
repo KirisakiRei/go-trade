@@ -106,11 +106,22 @@ func (p *Publisher) DenganFeedRouter(fr FeedRouter) *Publisher {
 // Nilai kosong ikut diterapkan: bila admin mengosongkan feed sebuah pair, engine
 // harus kembali ke pemetaan bawaannya, bukan memakai pilihan lama selamanya.
 func (p *Publisher) terapkanFeed(symbol string) string {
+	if _, inlineFeed := marketfeed.SplitTarget(symbol); inlineFeed != "" {
+		return inlineFeed
+	}
 	if p.feed == nil {
 		return ""
 	}
 	p.feed.SetSymbolFeed(symbol, p.reg.WantedFeed(symbol))
 	return p.feed.FeedFor(symbol)
+}
+
+func cleanSymbol(target string) string {
+	sym, _ := marketfeed.SplitTarget(target)
+	if sym != "" {
+		return sym
+	}
+	return target
 }
 
 // WithClock memakai jam buatan pada pengujian.
@@ -165,13 +176,14 @@ func (p *Publisher) Scan(ctx context.Context) {
 // isSymbol24x7 mengembalikan true untuk simbol kripto yang pasarnya buka 24/7,
 // baik melalui penetapan feed bursa kripto dari admin maupun nama simbolnya.
 func (p *Publisher) isSymbol24x7(symbol string) bool {
-	if marketfeed.IsCryptoFeed(p.reg.WantedFeed(symbol)) {
+	baseSym, inlineFeed := marketfeed.SplitTarget(symbol)
+	if marketfeed.IsCryptoFeed(inlineFeed) || marketfeed.IsCryptoFeed(p.reg.WantedFeed(symbol)) {
 		return true
 	}
 	if p.feed != nil && marketfeed.IsCryptoFeed(p.feed.FeedFor(symbol)) {
 		return true
 	}
-	return marketfeed.IsCryptoSymbol(symbol)
+	return marketfeed.IsCryptoSymbol(baseSym)
 }
 
 // catatDenyut menulis satu baris ringkasan per menit: simbol yang dipantau,
@@ -428,7 +440,11 @@ func (p *Publisher) Snapshot(symbols []string) []Signal {
 			continue
 		}
 		if !all {
-			if _, ok := wanted[active.Symbol]; !ok {
+			baseSym := cleanSymbol(active.Symbol)
+			_, okTarget := wanted[st.sym]
+			_, okBase := wanted[baseSym]
+			okQual := st.feed != "" && func() bool { _, ok := wanted[st.feed+":"+baseSym]; return ok }()
+			if !okTarget && !okBase && !okQual {
 				continue
 			}
 		}
@@ -493,7 +509,7 @@ func (p *Publisher) broadcastStatus(symbol string, pair Pair, status signal.Stat
 
 	p.reg.Broadcast(Signal{
 		ID:            statusID(symbol, pair),
-		Symbol:        symbol,
+		Symbol:        cleanSymbol(symbol),
 		HTF:           pair.HTF,
 		LTF:           pair.LTF,
 		Status:        status,
@@ -608,7 +624,32 @@ func (p *Publisher) broadcast(sig Signal) {
 // yang sama saat jam dipalsukan atau sistem sangat cepat.
 func (p *Publisher) nextID(symbol string, pair Pair, now time.Time) string {
 	p.seq++
+	baseSym, inlineFeed := marketfeed.SplitTarget(symbol)
+	if inlineFeed != "" {
+		tag := shortFeedTag(inlineFeed)
+		return fmt.Sprintf("sig-%s-%s-%s-%s-%d-%d", tag, baseSym, pair.HTF, pair.LTF, now.UnixMilli(), p.seq)
+	}
 	return fmt.Sprintf("sig-%s-%s-%s-%d-%d", symbol, pair.HTF, pair.LTF, now.UnixNano(), p.seq)
+}
+
+func shortFeedTag(feed string) string {
+	switch feed {
+	case "BINANCE_FUTURES":
+		return "BNF"
+	case "BINANCE":
+		return "BN"
+	case "FOREXCOM":
+		return "FXC"
+	case "ICMARKETS":
+		return "ICM"
+	case "PEPPERSTONE":
+		return "PEP"
+	default:
+		if len(feed) > 6 {
+			return feed[:6]
+		}
+		return feed
+	}
 }
 
 func withAction(sig Signal, action signal.Action) Signal {
@@ -618,21 +659,23 @@ func withAction(sig Signal, action signal.Action) Signal {
 
 func cancelled(id string, st *slotState, now time.Time, reason string) Signal {
 	return Signal{
-		ID: id, Symbol: st.sym, HTF: st.htf, LTF: st.ltf,
-		Action: signal.ActionCancel, Reason: reason, PublishedAt: now,
+		ID: id, Symbol: cleanSymbol(st.sym), HTF: st.htf, LTF: st.ltf,
+		FeedSource: st.feed,
+		Action:     signal.ActionCancel, Reason: reason, PublishedAt: now,
 	}
 }
 
 func superseded(id string, st *slotState, now time.Time) Signal {
 	return Signal{
-		ID: id, Symbol: st.sym, HTF: st.htf, LTF: st.ltf,
-		Action: signal.ActionSupersede, Reason: "digantikan sinyal baru", PublishedAt: now,
+		ID: id, Symbol: cleanSymbol(st.sym), HTF: st.htf, LTF: st.ltf,
+		FeedSource: st.feed,
+		Action:     signal.ActionSupersede, Reason: "digantikan sinyal baru", PublishedAt: now,
 	}
 }
 
 func (p *Publisher) toOut(sig signal.Signal, action signal.Action, res *Result, feed string) Signal {
 	out := Signal{
-		ID: sig.ID, Symbol: sig.Symbol, HTF: sig.HTF, LTF: sig.LTF,
+		ID: sig.ID, Symbol: cleanSymbol(sig.Symbol), HTF: sig.HTF, LTF: sig.LTF,
 		Status: sig.Status, Action: action, Direction: sig.Direction,
 		Entry: sig.Entry, StopLoss: sig.StopLoss, TakeProfit: sig.TakeProfit,
 		RiskReward: sig.RiskReward, Summary: sig.Summary, NextAction: sig.NextAction,
