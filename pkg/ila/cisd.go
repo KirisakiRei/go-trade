@@ -44,13 +44,25 @@ func DetectCISD(ltf []indicators.Candle, dir string, c3Start, c3End time.Time) *
 	return o.toCISD(ltf, dir)
 }
 
+type cisdPendingKind uint8
+
+const (
+	pendingNone cisdPendingKind = iota
+	pendingNoKey
+	pendingNotSwept
+	pendingWaitIFVG
+	pendingWaitKondisi3
+	pendingKondisi3NeedBreak
+)
+
 type cisdOutcome struct {
 	runStart, peak, breakIdx, confirm int
 	level                             float64
 	useExtreme                        bool
 	cond                              CISDCondition
 	key                               *SwingERL
-	pendingReason                     string
+	pendingKind                       cisdPendingKind
+	waitBreak                         bool
 }
 
 func detectBearishCISD(cs []indicators.Candle, c3Start, c3End time.Time) *cisdOutcome {
@@ -129,8 +141,8 @@ func detectBearishCISD(cs []indicators.Candle, c3Start, c3End time.Time) *cisdOu
 				alive = false
 				break
 			}
-			cond, key, reason := bearishKeyCondition(cs, o.runStart, o.peak, k)
-			o.key, o.pendingReason = key, reason
+			cond, key, pkind := bearishKeyCondition(cs, o.runStart, o.peak, k)
+			o.key, o.pendingKind, o.waitBreak = key, pkind, false
 			if cond == CISDKondisi1 || cond == CISDKondisi2 {
 				if !inC3(o.peak) || !inC3(k) || !inC3(o.breakIdx) {
 					if !inC3(o.peak) || k == o.breakIdx || !c.Timestamp.Before(c3End) {
@@ -147,7 +159,7 @@ func detectBearishCISD(cs []indicators.Candle, c3Start, c3End time.Time) *cisdOu
 			if cond == CISDKondisi3 {
 				o.level, o.useExtreme = lowLevel, true
 				if c.Close >= lowLevel {
-					o.pendingReason = "tanpa iFVG, SWL FTM terpenuhi, menunggu close body menembus level CISD"
+					o.pendingKind = pendingKondisi3NeedBreak
 					if !c.Timestamp.Before(c3End) {
 						break
 					}
@@ -162,7 +174,7 @@ func detectBearishCISD(cs []indicators.Candle, c3Start, c3End time.Time) *cisdOu
 				o.cond, o.confirm = CISDKondisi3, k
 				break
 			}
-			if key != nil && reason == reasonWaitKondisi3 {
+			if key != nil && pkind == pendingWaitKondisi3 {
 				o.level, o.useExtreme = lowLevel, true
 				if breakLowIdx >= 0 && !inC3(breakLowIdx) {
 					alive = false
@@ -186,12 +198,12 @@ func detectBearishCISD(cs []indicators.Candle, c3Start, c3End time.Time) *cisdOu
 			}
 			continue
 		}
-		if alive && o.breakIdx < 0 && o.pendingReason == "" && inC3(o.peak) {
-			cond, key, reason := bearishKeyCondition(cs, o.runStart, o.peak, last)
-			if cond == CISDKondisi3 || (key != nil && reason == reasonWaitKondisi3) {
+		if alive && o.breakIdx < 0 && o.pendingKind == pendingNone && !o.waitBreak && inC3(o.peak) {
+			cond, key, pkind := bearishKeyCondition(cs, o.runStart, o.peak, last)
+			if cond == CISDKondisi3 || (key != nil && pkind == pendingWaitKondisi3) {
 				o.level, o.useExtreme = lowLevel, true
 			}
-			o.key, o.pendingReason = key, "menunggu close body menembus level CISD; "+reason
+			o.key, o.pendingKind, o.waitBreak = key, pkind, true
 		}
 		if alive && inC3(o.peak) {
 			pending = o
@@ -203,14 +215,12 @@ func detectBearishCISD(cs []indicators.Candle, c3Start, c3End time.Time) *cisdOu
 	return pending
 }
 
-const reasonWaitKondisi3 = "swing high FTM tanpa iFVG, menunggu SWL FTM"
-
 // bearishKeyCondition mengevaluasi syarat key level -CISD pada candle k (kausal: hanya cs[0..k]).
-func bearishKeyCondition(cs []indicators.Candle, runStart, peak, k int) (CISDCondition, *SwingERL, string) {
+func bearishKeyCondition(cs []indicators.Candle, runStart, peak, k int) (CISDCondition, *SwingERL, cisdPendingKind) {
 	// Swing high terbaru yang sudah terbentuk sebelum puncak (MidIndex < peak, termasuk RightIndex == peak).
 	key := LatestERL(FindERL(cs[:peak+1]), ERLSwingHigh)
 	if key == nil {
-		return "", nil, "belum ada swing high LTF sebagai key level"
+		return "", nil, pendingNoKey
 	}
 	// Status key level dinilai sampai candle k; swing baru sesudah puncak sengaja tidak dihitung
 	// karena swing itu terbentuk oleh puncak sapuan atau retrace minor di bawah SL.
@@ -222,10 +232,10 @@ func bearishKeyCondition(cs []indicators.Candle, runStart, peak, k int) (CISDCon
 		}
 	}
 	if cs[peak].High < key.Level {
-		return "", key, fmt.Sprintf("puncak sapuan %s belum menyentuh swing high %s", formatILAVal(cs[peak].High), formatILAVal(key.Level))
+		return "", key, pendingNotSwept
 	}
 	if !ftm {
-		return CISDKondisi1, key, ""
+		return CISDKondisi1, key, pendingNone
 	}
 	upToK := cs[:k+1]
 	var latestBISI *FVG
@@ -236,16 +246,16 @@ func bearishKeyCondition(cs []indicators.Candle, runStart, peak, k int) (CISDCon
 		}
 	}
 	if latestBISI != nil && latestBISI.Status == StatusIFVG {
-		return CISDKondisi2, key, ""
+		return CISDKondisi2, key, pendingNone
 	}
 	if swl := LatestERL(FindERL(upToK), ERLSwingLow); swl != nil && swl.Status == StatusFTM && swl.InvalidIndex > peak &&
 		cs[swl.InvalidIndex].Close < cs[swl.InvalidIndex].Open {
-		return CISDKondisi3, key, ""
+		return CISDKondisi3, key, pendingNone
 	}
 	if latestBISI != nil && latestBISI.Status == StatusValid {
-		return "", key, "swing high FTM, BISI terbaru di rangkaian belum iFVG"
+		return "", key, pendingWaitIFVG
 	}
-	return "", key, reasonWaitKondisi3
+	return "", key, pendingWaitKondisi3
 }
 
 func mirrorCandles(cs []indicators.Candle) []indicators.Candle {
@@ -288,9 +298,10 @@ func (o *cisdOutcome) toCISD(ltf []indicators.Candle, dir string) *CISD {
 		}
 	}
 	if o.confirm < 0 {
+		reason := formatPendingReason(o.pendingKind, o.waitBreak, dir, out.ExtremeSL, out.KeySwing)
 		out.Details = fmt.Sprintf("%s belum terkonfirmasi: level CISD %s (%s candle %s pertama %s), SL %s. %s",
 			name, formatILAVal(out.CISDLevel), levelLabel, runName, formatCandleDateTime(ltf[o.runStart].Timestamp),
-			formatILAVal(out.ExtremeSL), o.pendingReason)
+			formatILAVal(out.ExtremeSL), reason)
 		return out
 	}
 	bc := ltf[o.confirm]
@@ -300,6 +311,35 @@ func (o *cisdOutcome) toCISD(ltf []indicators.Candle, dir string) *CISD {
 		name, o.cond, formatILAVal(bc.Close), levelLabel, formatILAVal(out.CISDLevel), formatCandleDateTime(bc.Timestamp),
 		keyName, formatILAVal(out.KeySwing.Level), formatILAVal(out.ExtremeSL))
 	return out
+}
+
+func formatPendingReason(kind cisdPendingKind, waitBreak bool, dir string, extremeSL float64, key *SwingERL) string {
+	keyName, fvgName, sweepLabel, oppSwing := "swing high", "BISI", "puncak sapuan", "SWL"
+	if dir == DirBullish {
+		keyName, fvgName, sweepLabel, oppSwing = "swing low", "SIBI", "dasar sapuan", "SWH"
+	}
+	var detail string
+	switch kind {
+	case pendingNoKey:
+		detail = fmt.Sprintf("belum ada %s LTF sebagai key level", keyName)
+	case pendingNotSwept:
+		if key != nil {
+			detail = fmt.Sprintf("%s %s belum menyentuh %s %s", sweepLabel, formatILAVal(extremeSL), keyName, formatILAVal(key.Level))
+		}
+	case pendingWaitIFVG:
+		detail = fmt.Sprintf("%s FTM, %s terbaru di rangkaian belum iFVG", keyName, fvgName)
+	case pendingWaitKondisi3:
+		detail = fmt.Sprintf("%s FTM tanpa iFVG, menunggu %s FTM", keyName, oppSwing)
+	case pendingKondisi3NeedBreak:
+		detail = fmt.Sprintf("tanpa iFVG, %s FTM terpenuhi, menunggu close body menembus level CISD", oppSwing)
+	}
+	if waitBreak {
+		if detail != "" {
+			return "menunggu close body menembus level CISD; " + detail
+		}
+		return "menunggu close body menembus level CISD"
+	}
+	return detail
 }
 
 func extremeOf(c indicators.Candle, dir string) float64 {

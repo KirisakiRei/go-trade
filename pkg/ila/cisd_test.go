@@ -252,3 +252,24 @@ func TestCISD_SwingHighBaruDiPeakMinSatuMenggugurkan(t *testing.T) {
 		t.Fatalf("swing high lama yang sudah digantikan di peak-1 tidak boleh dipakai: %+v | %+v", bear, bull)
 	}
 }
+
+func TestCISD_BullishPendingReasonUnmirrored(t *testing.T) {
+	// Swing low terbentuk di 3716.01, lalu rangkaian bearish turun hanya sampai 3717.31 (belum menyentuh swing low).
+	cs := cisdSeries(
+		C{3725, 3726, 3720, 3721},       // idx0
+		C{3721, 3722, 3716.01, 3719},    // idx1: swing low 3716.01
+		C{3719, 3723, 3718.5, 3722.5},   // idx2: bullish (konfirmasi swing low)
+		C{3721.53, 3722, 3717.31, 3718}, // idx3: bearish run, low 3717.31 > swing low 3716.01
+	)
+	bull := DetectCISD(cs, DirBullish, cisdC3, cisdC3End)
+	if bull == nil || bull.Detected {
+		t.Fatalf("harus pending +CISD, dapat: %+v", bull)
+	}
+	wantSubstr := "dasar sapuan 3717.31 belum menyentuh swing low 3716.01"
+	if !strings.Contains(bull.Details, wantSubstr) {
+		t.Fatalf("details = %q, ingin mengandung %q", bull.Details, wantSubstr)
+	}
+	if strings.Contains(bull.Details, "-3717") || strings.Contains(bull.Details, "swing high") {
+		t.Fatalf("details masih bocor ruang mirror: %q", bull.Details)
+	}
+}
