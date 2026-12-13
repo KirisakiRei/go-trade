@@ -17,6 +17,7 @@ x-logging: &default-logging
 
 services:
   engine:
+    image: ila-engine:latest
     build:
       context: ..
       dockerfile: Dockerfile
@@ -60,7 +61,7 @@ services:
     healthcheck:
       # Engine tidak punya endpoint HTTP. Pemeriksaan dilakukan dengan
       # memastikan port gRPC sudah mendengar.
-      test: ["CMD-SHELL", "timeout 2 bash -c '</dev/tcp/127.0.0.1/9443' || exit 1"]
+      test: ["CMD-SHELL", "nc -z -w 2 127.0.0.1 9443 || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -71,6 +72,7 @@ services:
   # sebaliknya. Port 9444 dipilih agar tidak tertukar dengan 9443 (ILA 2.0)
   # maupun 9090 (penerima log platform).
   engine3:
+    image: ila-engine:latest
     build:
       context: ..
       dockerfile: Dockerfile
@@ -106,7 +108,7 @@ services:
     pids_limit: 200
     logging: *default-logging
     healthcheck:
-      test: ["CMD-SHELL", "timeout 2 bash -c '</dev/tcp/127.0.0.1/9444' || exit 1"]
+      test: ["CMD-SHELL", "nc -z -w 2 127.0.0.1 9444 || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3

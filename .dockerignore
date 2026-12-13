@@ -12,6 +12,10 @@
 *.log
 bin/
 plans/
+docs/
+README.md
+New ILA 2.0/
+*.exe
 certs/
 *.crt
 *.key
