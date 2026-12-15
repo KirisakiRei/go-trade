@@ -26,9 +26,10 @@ type Publisher struct {
 	log     *slog.Logger
 	now     func() time.Time
 
-	mu    sync.Mutex
-	seq   int64
-	slots map[string]*slotState
+	mu          sync.Mutex
+	broadcastMu sync.Mutex
+	seq         int64
+	slots       map[string]*slotState
 	// gagalPada mencatat kapan slot terakhir gagal, untuk membatasi log.
 	gagalPada map[string]time.Time
 
@@ -141,9 +142,13 @@ func (p *Publisher) Scan(ctx context.Context) {
 		return
 	}
 
+	type evalJob struct {
+		symbol string
+		pair   Pair
+	}
 	marketOpen := market.StateOf(now.Weekday(), now.Hour()) == market.Open
-
 	evaluated := make([]string, 0, len(symbols))
+	jobs := make([]evalJob, 0, len(symbols)*2)
 	for _, symbol := range symbols {
 		if !marketOpen && !p.isSymbol24x7(symbol) {
 			continue
@@ -155,11 +160,38 @@ func (p *Publisher) Scan(ctx context.Context) {
 			st := p.slots[key]
 			due := p.slotDue(st, pair, now)
 			p.mu.Unlock()
-
 			if due {
-				p.evaluateSlot(ctx, symbol, pair, now)
+				jobs = append(jobs, evalJob{symbol: symbol, pair: pair})
 			}
 		}
+	}
+	if len(jobs) == 1 {
+		p.evaluateSlot(ctx, jobs[0].symbol, jobs[0].pair, now)
+	} else if len(jobs) > 1 {
+		const maxScanWorkers = 4
+		workers := maxScanWorkers
+		if len(jobs) < workers {
+			workers = len(jobs)
+		}
+		ch := make(chan evalJob, len(jobs))
+		for _, j := range jobs {
+			ch <- j
+		}
+		close(ch)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for i := 0; i < workers; i++ {
+			go func() {
+				defer wg.Done()
+				for j := range ch {
+					if ctx.Err() != nil {
+						return
+					}
+					p.evaluateSlot(ctx, j.symbol, j.pair, now)
+				}
+			}()
+		}
+		wg.Wait()
 	}
 
 	if len(evaluated) == 0 {
@@ -374,8 +406,9 @@ func (p *Publisher) evaluateSlot(ctx context.Context, symbol string, pair Pair, 
 		st.lastReadyDir = res.Direction
 	}
 
+	pubNow := p.now()
 	sig := signal.Signal{
-		ID:          p.nextID(symbol, pair, now),
+		ID:          p.nextID(symbol, pair, pubNow),
 		Symbol:      symbol,
 		HTF:         pair.HTF,
 		LTF:         pair.LTF,
@@ -387,15 +420,13 @@ func (p *Publisher) evaluateSlot(ctx context.Context, symbol string, pair Pair, 
 		RiskReward:  res.RiskReward,
 		Summary:     res.Summary,
 		NextAction:  res.NextAction,
-		PublishedAt: now,
-		ExpiresAt:   now.Add(signal.TTLUntuk(pair.LTF)),
+		PublishedAt: pubNow,
+		ExpiresAt:   pubNow.Add(signal.TTLUntuk(pair.LTF)),
 	}
-
 	action, previous := st.slot.Publish(sig)
 	p.mu.Unlock()
-
 	if previous != "" {
-		p.broadcast(superseded(previous, st, now))
+		p.broadcast(superseded(previous, st, pubNow))
 	}
 	p.broadcast(p.toOut(sig, action, res, feed))
 }
@@ -507,6 +538,8 @@ func (p *Publisher) broadcastStatus(symbol string, pair Pair, status signal.Stat
 		sequenceState = res.SequenceState
 	}
 
+	p.broadcastMu.Lock()
+	defer p.broadcastMu.Unlock()
 	p.reg.Broadcast(Signal{
 		ID:            statusID(symbol, pair),
 		Symbol:        cleanSymbol(symbol),
@@ -617,6 +650,8 @@ func (p *Publisher) broadcast(sig Signal) {
 	if sig.ID == "" {
 		return
 	}
+	p.broadcastMu.Lock()
+	defer p.broadcastMu.Unlock()
 	p.reg.Broadcast(sig)
 }
 

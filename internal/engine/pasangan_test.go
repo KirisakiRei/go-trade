@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 )
@@ -241,6 +242,7 @@ func TestPasanganTidakLengkapDibuang(t *testing.T) {
 
 // pencatatEvaluator merekam pasangan mana yang benar-benar dievaluasi.
 type pencatatEvaluator struct {
+	mu    sync.Mutex
 	inner *fakeEvaluator
 	log   *[]string
 }
@@ -248,7 +250,9 @@ type pencatatEvaluator struct {
 func (p *pencatatEvaluator) StrategyVersion() string { return p.inner.StrategyVersion() }
 func (p *pencatatEvaluator) Pairs() []Pair           { return p.inner.Pairs() }
 func (p *pencatatEvaluator) Evaluate(symbol, htf, ltf string) (*Result, error) {
+	p.mu.Lock()
 	*p.log = append(*p.log, htf+"|"+ltf)
+	p.mu.Unlock()
 	return p.inner.Evaluate(symbol, htf, ltf)
 }
 

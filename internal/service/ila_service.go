@@ -3,11 +3,12 @@ package service
 import (
 	"context"
 	"fmt"
-	"time"
-
 	"ila-engine/internal/dto"
 	"ila-engine/pkg/ila"
+	"ila-engine/pkg/indicators"
 	"ila-engine/pkg/marketfeed"
+	"sync"
+	"time"
 )
 
 type ilaService struct {
@@ -44,19 +45,33 @@ func (s *ilaService) AnalyzeILA2(ctx context.Context, req dto.ILA2AnalysisReques
 		req.Limit = 100
 	}
 
-	// 1. Fetch HTF Candles
-	htfCandles, err := s.feed.FetchCandles(ctx, req.Symbol, req.HTF, req.Limit)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch HTF (%s) candles: %w", req.HTF, err)
+	// 1 & 2. Fetch HTF dan LTF secara paralel agar hemat satu roundtrip WebSocket/HTTP.
+	var (
+		htfCandles []indicators.Candle
+		ltfCandles []indicators.Candle
+		htfErr     error
+		ltfErr     error
+		wg         sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		htfCandles, htfErr = s.feed.FetchCandles(ctx, req.Symbol, req.HTF, req.Limit)
+	}()
+	go func() {
+		defer wg.Done()
+		ltfCandles, ltfErr = s.feed.FetchCandles(ctx, req.Symbol, req.LTF, req.Limit)
+	}()
+	wg.Wait()
+
+	if htfErr != nil {
+		return nil, fmt.Errorf("failed to fetch HTF (%s) candles: %w", req.HTF, htfErr)
 	}
 	if len(htfCandles) < 10 {
 		return nil, fmt.Errorf("insufficient HTF candle data (got %d, need >= 10)", len(htfCandles))
 	}
-
-	// 2. Fetch LTF Candles
-	ltfCandles, err := s.feed.FetchCandles(ctx, req.Symbol, req.LTF, req.Limit)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch LTF (%s) candles: %w", req.LTF, err)
+	if ltfErr != nil {
+		return nil, fmt.Errorf("failed to fetch LTF (%s) candles: %w", req.LTF, ltfErr)
 	}
 	if len(ltfCandles) < 10 {
 		return nil, fmt.Errorf("insufficient LTF candle data (got %d, need >= 10)", len(ltfCandles))

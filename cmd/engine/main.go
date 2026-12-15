@@ -36,22 +36,23 @@ import (
 
 func main() {
 	var (
-		addr     = flag.String("addr", env("ENGINE_GRPC_ADDR", ":9090"), "alamat dengar gRPC")
-		strategy = flag.String("strategy", env("ENGINE_STRATEGY", "ila-2.0"), "strategi: ila-2.0 | ila-3.0")
-		symbols  = flag.String("symbols", env("ENGINE_SYMBOLS", ""), "simbol awal, pisahkan koma; kosong berarti menunggu langganan Runner")
-		interval = flag.Duration("interval", envDuration("ENGINE_EVAL_INTERVAL", 5*time.Second), "jeda antar evaluasi")
-		certFile = flag.String("tls-cert", env("ENGINE_MTLS_CERT", ""), "sertifikat server (kosong = tanpa TLS)")
-		keyFile  = flag.String("tls-key", env("ENGINE_MTLS_KEY", ""), "kunci server")
-		caFile   = flag.String("tls-ca", env("ENGINE_MTLS_CA", ""), "CA klien untuk mTLS")
-		version  = flag.String("version", env("ENGINE_VERSION", "dev"), "versi engine untuk log & sinyal")
-		verbose  = flag.Bool("v", false, "log debug")
-		logDir   = flag.String("log-dir", env("ENGINE_LOG_DIR", "/opt/data/ila-engine/logs"), "folder log harian; kosong = hanya stdout")
-		logHari  = flag.Int("log-hari", envInt("ENGINE_LOG_HARI", 7), "hari penyimpanan log sebelum dihapus")
-		logBatas = flag.Int64("log-batas-mb", envInt64("ENGINE_LOG_BATAS_MB", 150), "batas total ukuran log dalam MB")
-		logKirim = flag.String("log-kirim", env("ENGINE_LOG_GRPC_ADDR", ""), "alamat platform penerima log; kosong = hanya lokal")
-		logCert  = flag.String("log-cert", env("ENGINE_LOG_MTLS_CERT", ""), "sertifikat klien untuk mengirim log")
-		logKey   = flag.String("log-key", env("ENGINE_LOG_MTLS_KEY", ""), "kunci klien untuk mengirim log")
-		logCA    = flag.String("log-ca", env("ENGINE_LOG_MTLS_CA", ""), "CA platform untuk verifikasi")
+		addr         = flag.String("addr", env("ENGINE_GRPC_ADDR", ":9090"), "alamat dengar gRPC")
+		strategy     = flag.String("strategy", env("ENGINE_STRATEGY", "ila-2.0"), "strategi: ila-2.0 | ila-3.0")
+		symbols      = flag.String("symbols", env("ENGINE_SYMBOLS", ""), "simbol awal, pisahkan koma; kosong berarti menunggu langganan Runner")
+		interval     = flag.Duration("interval", envDuration("ENGINE_EVAL_INTERVAL", 5*time.Second), "jeda antar evaluasi")
+		candleBuffer = flag.Duration("candle-buffer", envDuration("ENGINE_CANDLE_BUFFER", 1500*time.Millisecond), "buffer setelah candle close sebelum evaluasi")
+		certFile     = flag.String("tls-cert", env("ENGINE_MTLS_CERT", ""), "sertifikat server (kosong = tanpa TLS)")
+		keyFile      = flag.String("tls-key", env("ENGINE_MTLS_KEY", ""), "kunci server")
+		caFile       = flag.String("tls-ca", env("ENGINE_MTLS_CA", ""), "CA klien untuk mTLS")
+		version      = flag.String("version", env("ENGINE_VERSION", "dev"), "versi engine untuk log & sinyal")
+		verbose      = flag.Bool("v", false, "log debug")
+		logDir       = flag.String("log-dir", env("ENGINE_LOG_DIR", "/opt/data/ila-engine/logs"), "folder log harian; kosong = hanya stdout")
+		logHari      = flag.Int("log-hari", envInt("ENGINE_LOG_HARI", 7), "hari penyimpanan log sebelum dihapus")
+		logBatas     = flag.Int64("log-batas-mb", envInt64("ENGINE_LOG_BATAS_MB", 150), "batas total ukuran log dalam MB")
+		logKirim     = flag.String("log-kirim", env("ENGINE_LOG_GRPC_ADDR", ""), "alamat platform penerima log; kosong = hanya lokal")
+		logCert      = flag.String("log-cert", env("ENGINE_LOG_MTLS_CERT", ""), "sertifikat klien untuk mengirim log")
+		logKey       = flag.String("log-key", env("ENGINE_LOG_MTLS_KEY", ""), "kunci klien untuk mengirim log")
+		logCA        = flag.String("log-ca", env("ENGINE_LOG_MTLS_CA", ""), "CA platform untuk verifikasi")
 	)
 	flag.Parse()
 
@@ -102,8 +103,12 @@ func main() {
 	ver := engine.Version{Engine: *version, Strategy: evaluator.StrategyVersion()}
 	// Evaluasi hanya dijadwalkan pada penutupan lilin: setup yang sama tidak
 	// boleh diterbitkan ulang setiap siklus scan.
+	buf := *candleBuffer
+	if buf < 500*time.Millisecond {
+		buf = 500 * time.Millisecond
+	}
 	pub := engine.NewPublisher(evaluator, reg, ver, logger).
-		DenganJadwalLilin(3 * time.Second).
+		DenganJadwalLilin(buf).
 		DenganFeedRouter(feed)
 
 	// Simbol dari konfigurasi dijadikan pelanggan tetap agar engine bisa
@@ -130,7 +135,7 @@ func main() {
 	ctx, stop := osignal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	go scanLoop(ctx, pub, *interval, logger)
+	go scanLoop(ctx, pub, *interval, buf, logger)
 	go rawatLoop(ctx, hasilLog, logger)
 	go pengirim.Jalankan(ctx)
 
@@ -178,7 +183,7 @@ func main() {
 	}()
 
 	logger.Info("engine siap", "addr", *addr, "strategy", ver.Strategy,
-		"engine_version", ver.Engine, "interval", interval.String())
+		"engine_version", ver.Engine, "interval", interval.String(), "candle_buffer", buf.String())
 
 	if err := g.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		logger.Error("server berhenti", "error", err.Error())
@@ -186,23 +191,44 @@ func main() {
 	}
 }
 
-// scanLoop mengevaluasi secara berkala. Engine sengaja tidak memakai cron:
-// proses harus hidup agar bisa mengirim stream ke Runner.
-func scanLoop(ctx context.Context, pub *engine.Publisher, interval time.Duration, log *slog.Logger) {
+// nextScanDelay menyelaraskan jadwal bangun scanLoop agar selalu tepat pada
+// pergantian menit + candleBuffer (mis. :01.500), sambil tetap menjaga jeda
+// maksimum sebesar interval untuk menangani subscriber baru atau sinyal expire.
+func nextScanDelay(now time.Time, buffer, interval time.Duration) time.Duration {
 	if interval <= 0 {
 		interval = time.Minute
 	}
+	if buffer < 0 {
+		buffer = 0
+	}
+	minuteStart := now.UTC().Truncate(time.Minute)
+	target := minuteStart.Add(buffer)
+	if !target.After(now.UTC()) {
+		target = minuteStart.Add(time.Minute).Add(buffer)
+	}
+	untilTarget := target.Sub(now.UTC())
+	if untilTarget < interval {
+		return untilTarget
+	}
+	return interval
+}
 
+// scanLoop mengevaluasi secara berkala dan bangun tepat saat candle menit tutup.
+// Engine sengaja tidak memakai cron: proses harus hidup agar bisa mengirim stream ke Runner.
+func scanLoop(ctx context.Context, pub *engine.Publisher, interval, buffer time.Duration, log *slog.Logger) {
+	if interval <= 0 {
+		interval = time.Minute
+	}
 	pub.Scan(ctx)
-
-	t := time.NewTicker(interval)
-	defer t.Stop()
+	timer := time.NewTimer(nextScanDelay(time.Now().UTC(), buffer, interval))
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-timer.C:
 			pub.Scan(ctx)
+			timer.Reset(nextScanDelay(time.Now().UTC(), buffer, interval))
 		}
 	}
 }
