@@ -152,3 +152,64 @@ func TestEvaluate_C3Berjalan_SetupStaleTidakTerbitUlang(t *testing.T) {
 		t.Fatalf("setup stale di C3 tidak boleh diterbitkan ulang sebagai READY: %s | %s", stale.Status, stale.Summary)
 	}
 }
+
+func TestEvaluate_HTFERL_C2JadiSwingBaruSaatC3Close_TetapReady(t *testing.T) {
+	// C2 di idx3 (high 106.5 > idx2=105 & idx4=103) membentuk swing high baru tepat saat C3 (idx4) close.
+	// Sesuai c2-closure-erl.md B4, C2 tetap aktif dan candle penutup C3 (13:45 NY) tetap READY.
+	htfClosed := htfH4(false, htfSwingHighC2...)
+	ltfBase := ny(2025, time.June, 10, 12, 15) // idx6 = 13:45 NY (penutup C3 10:00-14:00 NY)
+	ltf := series(ltfBase, 15*time.Minute, with(C{100.3, 103.5, 100, 102.8}, C{102.8, 103, 99, 99.2})...)
+	s := NewEvaluator().EvaluateILA(htfClosed, ltf, "H4", "M15", "XAUUSD")
+	if s.Status != StatusReady || s.Bias != DirBearish || s.HTFSweep == nil || s.HTFSweep.KeyLevelKind != KeyLevelERL {
+		t.Fatalf("C2 ERL yang jadi swing baru saat C3 close harus tetap READY: %s | %s", s.Status, s.Summary)
+	}
+	if s.HTFSweep.Swing == nil || s.HTFSweep.Swing.Level != 106.5 {
+		t.Fatalf("swing efektif harus beralih ke swing baru C2 (106.5): %+v", s.HTFSweep.Swing)
+	}
+}
+
+func TestEvaluate_HTFIRL_HandoffKeSwingLaluC2Berpindah_Ready(t *testing.T) {
+	// SIBI (idx0-2, top=108 bottom=104).
+	// idx3 (06:00 NY): C2 SIBI (high=106, close=103).
+	// idx4 (10:00 NY): high=105 < 106 -> idx3 jadi swing high 106 (handoff IRL->ERL).
+	// idx5 (14:00 NY): high=107 >= 106 & >= prev(105), close=104 < 105 -> C2 berpindah ke idx5 pada swing high 106!
+	// idx6 (18:00 NY, hari baru): tunggu -> pakai H1 (90M cycle 6 jam: 06:00-12:00 NY) agar semua C2 & C3 di satu cycle!
+	base := ny(2025, time.June, 10, 3, 0)
+	htf := series(base, time.Hour,
+		C{110, 112, 108, 109},   // idx0 03:00
+		C{101, 109, 100, 108},   // idx1 04:00
+		C{101, 104, 99, 100},    // idx2 05:00 (c3 SIBI)
+		C{102, 106, 101, 103},   // idx3 06:00 (C2 SIBI, jadi swing high 106 saat idx4 close)
+		C{103, 105, 101, 102},   // idx4 07:00 (candle kanan swing 106)
+		C{102, 107, 101, 104},   // idx5 08:00 (C2 berpindah di swing high 106)
+		C{104, 104.5, 101, 102}, // idx6 09:00 (C3 running, masih di blok 90M 06:00-12:00 NY)
+	)
+	htf[6].IsClosed = false
+	ltfBase := ny(2025, time.June, 10, 8, 45) // idx6 = 09:15 NY (di dalam C3 09:00-10:00 NY)
+	ltf := series(ltfBase, 5*time.Minute, with(C{100.3, 103.5, 100, 102.8}, C{102.8, 103, 99, 99.2})...)
+	s := NewEvaluator().EvaluateILA(htf, ltf, "H1", "M5", "XAUUSD")
+	if s.Status != StatusReady || s.Bias != DirBearish || s.HTFSweep == nil {
+		t.Fatalf("C2 berpindah pasca handoff IRL->ERL harus READY: %s | %s", s.Status, s.Summary)
+	}
+	if s.HTFSweep.KeyLevelKind != KeyLevelERL || s.HTFSweep.SweepCandleIndex != 5 {
+		t.Fatalf("setelah C2 berpindah pada swing handoff, key level harus ERL dengan C2=idx5: %+v", s.HTFSweep)
+	}
+}
+
+func TestEvaluate_HTFERL_C2Stale_RunningTouchCalonC2Baru(t *testing.T) {
+	// C2 lama di idx3 (jadi swing baru 106.5), C3 idx4 & C4 idx5 sudah close (stale),
+	// lalu idx6 running menyentuh level swing 106.5 & prev(105) -> harus WAIT_HTF_CANDLE_CLOSE.
+	htf := htfH4(true,
+		C{100, 102, 99, 101},
+		C{101, 106, 100.5, 104},
+		C{104, 105, 102, 103},
+		C{103, 106.5, 102, 102.5}, // C2 lama -> jadi swing 106.5 saat idx4 close
+		C{102.5, 104, 101.5, 102}, // C3 closed
+		C{102, 105, 101, 103},     // C4 closed (tidak menyentuh 106.5)
+		C{103, 107, 102, 104},     // C5 running menyentuh 106.5 & prev(105)
+	)
+	s := NewEvaluator().EvaluateILA(htf, ltfCISD(with()...), "H4", "M15", "XAUUSD")
+	if s.Status != StatusC2Running || s.HTFSweep == nil || !s.HTFSweep.SweepInProgress {
+		t.Fatalf("calon C2 baru yang sedang berjalan di atas C2 stale harus WAIT_HTF_CANDLE_CLOSE, got %s", s.Status)
+	}
+}

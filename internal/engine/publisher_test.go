@@ -501,3 +501,26 @@ func TestScanMultiServerSimbolSamaParalel(t *testing.T) {
 		t.Fatalf("Snapshot(OANDA:NZDUSD) = %+v, ingin tepat 1 sinyal NZDUSD/OANDA", snap)
 	}
 }
+
+func TestLatestCandleCloseFor24x7VsNY(t *testing.T) {
+	// Rabu 2026-11-11 04:05 UTC (EST = UTC-5 -> 2026-11-10 23:05 NY).
+	now := time.Date(2026, 11, 11, 4, 5, 0, 0, time.UTC)
+
+	if got, want := latestCandleCloseFor("H4", now, true), time.Date(2026, 11, 11, 4, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("crypto H4 close = %v, ingin %v", got, want)
+	}
+	if got, want := latestCandleCloseFor("D1", now, true), time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("crypto D1 close = %v, ingin %v", got, want)
+	}
+	if got, want := latestCandleCloseFor("D1", now, false), time.Date(2026, 11, 10, 23, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("non-crypto D1 close = %v, ingin %v (18:00 EST)", got, want)
+	}
+	// Weekly non-crypto: Minggu 2026-11-08 18:00 EST = 23:00 UTC.
+	if got, want := latestCandleCloseFor("W", now, false), time.Date(2026, 11, 8, 23, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("non-crypto W close = %v, ingin %v", got, want)
+	}
+	// Weekly crypto: Senin 2026-11-09 00:00 UTC.
+	if got, want := latestCandleCloseFor("W", now, true), time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("crypto W close = %v, ingin %v", got, want)
+	}
+}

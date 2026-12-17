@@ -150,7 +150,8 @@ func (p *Publisher) Scan(ctx context.Context) {
 	evaluated := make([]string, 0, len(symbols))
 	jobs := make([]evalJob, 0, len(symbols)*2)
 	for _, symbol := range symbols {
-		if !marketOpen && !p.isSymbol24x7(symbol) {
+		is24x7 := p.isSymbol24x7(symbol)
+		if !marketOpen && !is24x7 {
 			continue
 		}
 		evaluated = append(evaluated, symbol)
@@ -158,7 +159,7 @@ func (p *Publisher) Scan(ctx context.Context) {
 			key := signal.Key(symbol, pair.HTF, pair.LTF)
 			p.mu.Lock()
 			st := p.slots[key]
-			due := p.slotDue(st, pair, now)
+			due := p.slotDue(st, pair, now, is24x7)
 			p.mu.Unlock()
 			if due {
 				jobs = append(jobs, evalJob{symbol: symbol, pair: pair})
@@ -559,7 +560,7 @@ func (p *Publisher) broadcastStatus(symbol string, pair Pair, status signal.Stat
 	})
 }
 
-func (p *Publisher) slotDue(st *slotState, pair Pair, now time.Time) bool {
+func (p *Publisher) slotDue(st *slotState, pair Pair, now time.Time, is24x7 bool) bool {
 	if !p.pakaiJadwalLilin {
 		return true
 	}
@@ -572,11 +573,11 @@ func (p *Publisher) slotDue(st *slotState, pair Pair, now time.Time) bool {
 		tf = pair.LTF
 	}
 
-	return isCandleClosedSince(tf, st.lastEvaluatedAt, now, p.bufferLilin)
+	return isCandleClosedSince(tf, st.lastEvaluatedAt, now, p.bufferLilin, is24x7)
 }
 
-func isCandleClosedSince(tf string, lastEval, now time.Time, buffer time.Duration) bool {
-	tClose := latestCandleClose(tf, now.Add(-buffer))
+func isCandleClosedSince(tf string, lastEval, now time.Time, buffer time.Duration, is24x7 bool) bool {
+	tClose := latestCandleCloseFor(tf, now.Add(-buffer), is24x7)
 	if tClose.IsZero() {
 		return true
 	}
@@ -598,6 +599,10 @@ func init() {
 }
 
 func latestCandleClose(tf string, t time.Time) time.Time {
+	return latestCandleCloseFor(tf, t, false)
+}
+
+func latestCandleCloseFor(tf string, t time.Time, is24x7 bool) time.Time {
 	t = t.UTC()
 	switch tf {
 	case "M1", "1m", "1M":
@@ -609,6 +614,9 @@ func latestCandleClose(tf string, t time.Time) time.Time {
 	case "H1", "1H", "1h":
 		return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, time.UTC)
 	case "H4", "4H", "4h":
+		if is24x7 {
+			return time.Date(t.Year(), t.Month(), t.Day(), (t.Hour()/4)*4, 0, 0, 0, time.UTC)
+		}
 		// Forex tutup di 17/21/01/05/09/13 NY, sedangkan Gold/Index di 18/22/02/06/10/14 NY.
 		// Ambil penutupan terbaru dari kedua jangkar agar tidak telat 3 jam di XAUUSD/USTEC.
 		tInNY := t.In(nyLocation)
@@ -622,6 +630,9 @@ func latestCandleClose(tf string, t time.Time) time.Time {
 		tCloseNY := time.Date(tInNY.Year(), tInNY.Month(), tInNY.Day(), closeHour, 0, 0, 0, nyLocation)
 		return tCloseNY.UTC()
 	case "D", "D1", "1D", "1d":
+		if is24x7 {
+			return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+		}
 		// Forex tutup 17:00 NY, Gold/Index (dan cycle New ILA 2.0) tutup 18:00 NY.
 		tInNY := t.In(nyLocation)
 		switch {
@@ -634,8 +645,25 @@ func latestCandleClose(tf string, t time.Time) time.Time {
 			return time.Date(prev.Year(), prev.Month(), prev.Day(), 18, 0, 0, 0, nyLocation).UTC()
 		}
 	case "W", "W1", "1W", "1w":
-		days := (int(t.Weekday()) + 6) % 7
-		return time.Date(t.Year(), t.Month(), t.Day()-days, 0, 0, 0, 0, time.UTC)
+		if is24x7 {
+			days := (int(t.Weekday()) + 6) % 7
+			return time.Date(t.Year(), t.Month(), t.Day()-days, 0, 0, 0, 0, time.UTC)
+		}
+		// Forex buka/rollover Minggu 17:00 NY, Gold/Index dan New ILA 2.0 Minggu 18:00 NY.
+		tInNY := t.In(nyLocation)
+		sun := tInNY.AddDate(0, 0, -int(tInNY.Weekday()))
+		if tInNY.Weekday() == time.Sunday {
+			switch {
+			case tInNY.Hour() >= 18:
+				return time.Date(sun.Year(), sun.Month(), sun.Day(), 18, 0, 0, 0, nyLocation).UTC()
+			case tInNY.Hour() >= 17:
+				return time.Date(sun.Year(), sun.Month(), sun.Day(), 17, 0, 0, 0, nyLocation).UTC()
+			default:
+				prevSun := sun.AddDate(0, 0, -7)
+				return time.Date(prevSun.Year(), prevSun.Month(), prevSun.Day(), 18, 0, 0, 0, nyLocation).UTC()
+			}
+		}
+		return time.Date(sun.Year(), sun.Month(), sun.Day(), 18, 0, 0, 0, nyLocation).UTC()
 	default:
 		return time.Time{}
 	}

@@ -149,19 +149,66 @@ func htfCandidates(htf []indicators.Candle) []htfCand {
 			if t == FVGSIBI {
 				dir = DirBearish
 			}
-			add(htfCand{kind: KeyLevelIRL, fvg: f, res: EvaluateC2IRL(*f, htf), dir: dir, name: string(t)})
+			res := EvaluateC2IRL(*f, htf)
+			cand := htfCand{kind: KeyLevelIRL, fvg: f, res: res, dir: dir, name: string(t)}
+			// Bila C2 dari SIBI/BISI sudah beralih ke swing (A4/B4) dan C2 berpindah
+			// ke candle baru pada swing tersebut, evaluasi sudah murni terhadap ERL.
+			if res.SwitchedToERL && res.EffectiveSwing != nil {
+				if res.C2Index != res.SwitchedFromC2Index {
+					cand.kind, cand.fvg, cand.sw = KeyLevelERL, nil, res.EffectiveSwing
+					if t == FVGSIBI {
+						cand.name = "Swing High"
+					} else {
+						cand.name = "Swing Low"
+					}
+				} else {
+					cand.sw = res.EffectiveSwing
+				}
+			}
+			add(cand)
 		}
 	}
 	for _, t := range []ERLType{ERLSwingHigh, ERLSwingLow} {
-		if sw := LatestERL(swings, t); sw != nil {
+		if sw, res, ok := evaluateLatestERLChain(swings, t, htf); ok {
 			dir, name := DirBullish, "Swing Low"
 			if t == ERLSwingHigh {
 				dir, name = DirBearish, "Swing High"
 			}
-			add(htfCand{kind: KeyLevelERL, sw: sw, res: EvaluateC2ERL(*sw, htf), dir: dir, name: name})
+			add(htfCand{kind: KeyLevelERL, sw: sw, res: res, dir: dir, name: name})
 		}
 	}
 	return out
+}
+
+// evaluateLatestERLChain mengevaluasi swing ERL sejenis terbaru sambil menjaga
+// kontinuitas C2 aktif yang membentuk swing baru (c2-closure-erl.md A4/B4).
+func evaluateLatestERLChain(swings []SwingERL, typ ERLType, htf []indicators.Candle) (*SwingERL, C2Result, bool) {
+	var same []SwingERL
+	for _, sw := range swings {
+		if sw.Type == typ {
+			same = append(same, sw)
+		}
+	}
+	if len(same) == 0 {
+		return nil, C2Result{}, false
+	}
+	start := len(same) - 1
+	for start > 0 && same[start-1].Status == StatusReplaced {
+		start--
+	}
+	for idx := start; idx < len(same); idx++ {
+		res := EvaluateC2ERL(same[idx], htf)
+		if res.Status == C2Invalid && idx < len(same)-1 {
+			continue
+		}
+		sw := same[idx]
+		if res.EffectiveSwing != nil {
+			sw = *res.EffectiveSwing
+		}
+		return &sw, res, true
+	}
+	sw := same[len(same)-1]
+	return &sw, EvaluateC2ERL(sw, htf), true
 }
 
 func evalCand(c htfCand, htf, ltf []indicators.Candle, cycle TimeCycle, htfK, ltfK string) outcome {
@@ -181,6 +228,10 @@ func evalCand(c htfCand, htf, ltf []indicators.Candle, cycle TimeCycle, htfK, lt
 		return o
 	}
 	if c2+1 < n-2 {
+		if r.RunningTouch {
+			return outcome{rank: rankC2Running, status: StatusC2Running,
+				note: "Candle HTF berjalan menyentuh acuan, C2 belum final sampai candle close."}
+		}
 		o.rank, o.status, o.note = rankOffCycleOrStale, StatusWaitC2, "C3 sudah lewat (C4 dst.), menunggu C2 baru."
 		return o
 	}
