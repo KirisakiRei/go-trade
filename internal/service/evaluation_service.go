@@ -111,7 +111,7 @@ func (s *evaluationService) EvaluateClosedTrade(ctx context.Context, pos *model.
 		case durationMinutes <= 20:
 			rootCause = "ILA_LIQUIDITY_SWEEP_FALSE_BREAK"
 			technicalAnalysis = fmt.Sprintf("Harga berbalik cepat dalam %d menit setelah entry, menembus SL puncak/dasar rangkaian LTF.", durationMinutes)
-			actionableLesson = "Pastikan syarat key level ERL LTF (Kondisi 1/2/3) dan close body CISD terkonfirmasi jelas selama C3 berjalan."
+			actionableLesson = "Pastikan syarat key level ERL LTF (CISD model 1/2/3) dan close body CISD terkonfirmasi jelas selama C3 berjalan."
 		default:
 			rootCause = "ILA_SWEEP_INVALIDATION"
 			technicalAnalysis = "Harga menembus batas invalidasi (SL puncak/dasar rangkaian LTF) sebelum mencapai target RR 1:2."

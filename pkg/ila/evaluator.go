@@ -86,7 +86,7 @@ func (e *Evaluator) EvaluateILA(htf, ltf []indicators.Candle, htfName, ltfName, 
 	liveDirByC2 := map[int]string{}
 	conflictC2 := -1
 	for _, c := range htfCandidates(htf) {
-		o := evalCand(c, htf, ltf, cycle, htfK, ltfK)
+		o := evalCand(c, htf, ltf, cycle, htfK, ltfK, htfName)
 		if o.rank >= rankLiveWaiting {
 			if prev, exists := liveDirByC2[c.res.C2Index]; exists && prev != c.dir {
 				conflictC2 = c.res.C2Index
@@ -124,7 +124,11 @@ func (e *Evaluator) EvaluateILA(htf, ltf []indicators.Candle, htfName, ltfName, 
 		}
 		s.Summary = s.NextAction
 	case StatusInvalid:
-		s.NextAction = fmt.Sprintf("🛑 C3 %s sudah close tanpa setup, setup invalid.", htfName)
+		if best.note != "" {
+			s.NextAction = "🛑 " + best.note
+		} else {
+			s.NextAction = fmt.Sprintf("🛑 C3 %s sudah close tanpa setup, setup invalid.", htfName)
+		}
 		s.Summary = s.NextAction
 	default:
 		s.NextAction = "⏳ " + best.note
@@ -211,7 +215,7 @@ func evaluateLatestERLChain(swings []SwingERL, typ ERLType, htf []indicators.Can
 	return &sw, EvaluateC2ERL(sw, htf), true
 }
 
-func evalCand(c htfCand, htf, ltf []indicators.Candle, cycle TimeCycle, htfK, ltfK string) outcome {
+func evalCand(c htfCand, htf, ltf []indicators.Candle, cycle TimeCycle, htfK, ltfK, htfName string) outcome {
 	n, r := len(htf), c.res
 	if r.Status != C2Active {
 		return outcome{rank: rankC2Running, status: StatusC2Running,
@@ -235,13 +239,29 @@ func evalCand(c htfCand, htf, ltf []indicators.Candle, cycle TimeCycle, htfK, lt
 		o.rank, o.status, o.note = rankOffCycleOrStale, StatusWaitC2, "C3 sudah lewat (C4 dst.), menunggu C2 baru."
 		return o
 	}
-	cisd := DetectCISD(ltf, c.dir, o.c3Start, o.c3End)
+	// Aturan alur-entry.md §2 & §4: high C2 (bearish) atau low C2 (bullish) tidak
+	// boleh tersentuh selama C3 berjalan. Jika tersentuh, setup langsung batal dan
+	// CISD yang terbentuk pada atau sesudahnya tidak dipakai.
+	c2Extreme := extremeOf(htf[c2], c.dir)
+	touchTime, ltfTouched := firstC2ExtremeTouch(ltf, c.dir, c2Extreme, o.c3Start, o.c3End)
+	htfTouched := touchedC2Extreme(c3, c.dir, c2Extreme)
+	c2Touched := ltfTouched || htfTouched
+	cisdEnd := o.c3End
+	if ltfTouched {
+		cisdEnd = touchTime
+	}
+	cisd := DetectCISD(ltf, c.dir, o.c3Start, cisdEnd)
 	if cisd != nil && cisd.Detected && !validPlan(cisd, c.dir) {
 		cisd.Detected = false
 	}
 	o.cisd = cisd
 	detected := cisd != nil && cisd.Detected
 	if c2+1 == n-1 && !c3.IsClosed { // C3 sedang berjalan
+		if c2Touched {
+			o.rank, o.status = rankC3Closed, StatusInvalid
+			o.note = c2TouchedNote(c.dir, c2Extreme, htfName)
+			return o
+		}
 		if detected {
 			if isLatestClosedBar(cisd.BreakTime, ltf) {
 				o.rank, o.status = rankLiveReady, StatusReady
@@ -255,8 +275,8 @@ func evalCand(c htfCand, htf, ltf []indicators.Candle, cycle TimeCycle, htfK, lt
 		return o
 	}
 	// CISD yang terkonfirmasi tepat pada candle LTF penutup C3 (open..close C3) tetap sah
-	// sesaat ketika C3 baru selesai ditutup (live maupun backtest).
-	if detected && isClosingBarOfC3(cisd.BreakTime, ltf, ltfK, o.c3End) {
+	// sesaat ketika C3 baru selesai ditutup (live maupun backtest), selama high/low C2 tidak tersentuh.
+	if detected && !c2Touched && isClosingBarOfC3(cisd.BreakTime, ltf, ltfK, o.c3End) {
 		o.rank, o.status = rankLiveReady, StatusReady
 		return o
 	}
@@ -266,8 +286,41 @@ func evalCand(c htfCand, htf, ltf []indicators.Candle, cycle TimeCycle, htfK, lt
 		o.status, o.note = StatusWaitC2, "C3 sudah close; setup yang terkonfirmasi di C3 tidak diterbitkan ulang."
 	} else {
 		o.status = StatusInvalid
+		if c2Touched {
+			o.note = c2TouchedNote(c.dir, c2Extreme, htfName)
+		}
 	}
 	return o
+}
+
+func touchedC2Extreme(c indicators.Candle, dir string, c2Extreme float64) bool {
+	if dir == DirBullish {
+		return c.Low <= c2Extreme
+	}
+	return c.High >= c2Extreme
+}
+
+func firstC2ExtremeTouch(ltf []indicators.Candle, dir string, c2Extreme float64, c3Start, c3End time.Time) (time.Time, bool) {
+	for _, c := range ltf {
+		if c.Timestamp.Before(c3Start) {
+			continue
+		}
+		if !c.Timestamp.Before(c3End) {
+			break
+		}
+		if touchedC2Extreme(c, dir, c2Extreme) {
+			return c.Timestamp, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func c2TouchedNote(dir string, c2Extreme float64, htfName string) string {
+	side := "High C2"
+	if dir == DirBullish {
+		side = "Low C2"
+	}
+	return fmt.Sprintf("%s (%s) tersentuh selama C3 %s berjalan, setup batal.", side, formatILAVal(c2Extreme), htfName)
 }
 
 func isLatestClosedBar(breakTime time.Time, ltf []indicators.Candle) bool {

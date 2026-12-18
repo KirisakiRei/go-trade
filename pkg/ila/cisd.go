@@ -308,9 +308,22 @@ func (o *cisdOutcome) toCISD(ltf []indicators.Candle, dir string) *CISD {
 	out.Detected, out.Condition = true, o.cond
 	out.BreakCandle, out.BreakTime, out.EntryPrice = bc, bc.Timestamp, bc.Close
 	out.Details = fmt.Sprintf("%s terkonfirmasi (%s): close %s menembus level CISD (%s) %s pada %s; key level %s %s; SL %s",
-		name, o.cond, formatILAVal(bc.Close), levelLabel, formatILAVal(out.CISDLevel), formatCandleDateTime(bc.Timestamp),
+		name, cisdModelLabel(o.cond), formatILAVal(bc.Close), levelLabel, formatILAVal(out.CISDLevel), formatCandleDateTime(bc.Timestamp),
 		keyName, formatILAVal(out.KeySwing.Level), formatILAVal(out.ExtremeSL))
 	return out
+}
+
+func cisdModelLabel(cond CISDCondition) string {
+	switch cond {
+	case CISDKondisi1:
+		return "CISD model 1"
+	case CISDKondisi2:
+		return "CISD model 2"
+	case CISDKondisi3:
+		return "CISD model 3"
+	default:
+		return string(cond)
+	}
 }
 
 func formatPendingReason(kind cisdPendingKind, waitBreak bool, dir string, extremeSL float64, key *SwingERL) string {

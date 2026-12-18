@@ -2,6 +2,7 @@ package ila
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -211,5 +212,77 @@ func TestEvaluate_HTFERL_C2Stale_RunningTouchCalonC2Baru(t *testing.T) {
 	s := NewEvaluator().EvaluateILA(htf, ltfCISD(with()...), "H4", "M15", "XAUUSD")
 	if s.Status != StatusC2Running || s.HTFSweep == nil || !s.HTFSweep.SweepInProgress {
 		t.Fatalf("calon C2 baru yang sedang berjalan di atas C2 stale harus WAIT_HTF_CANDLE_CLOSE, got %s", s.Status)
+	}
+}
+
+func TestEvaluate_C3SentuhHighLowC2_LangsungBatalTanpaTungguClose(t *testing.T) {
+	// Bearish: C2 di idx3 memiliki High = 106.5. C3 berjalan (idx4) menyentuh tepat 106.5 -> langsung INVALIDATED.
+	htfBear := htfH4(true,
+		C{100, 102, 99, 101},
+		C{101, 106, 100.5, 104},
+		C{104, 105, 102, 103},
+		C{103, 106.5, 102, 102.5},
+		C{102.5, 106.5, 101.5, 102}, // C3 running menyentuh High C2 (106.5)
+	)
+	sBear := NewEvaluator().EvaluateILA(htfBear, ltfCISD(with()...), "H4", "M15", "XAUUSD")
+	if sBear.Status != StatusInvalid || !strings.Contains(sBear.Summary, "High C2") {
+		t.Fatalf("C3 bearish sentuh High C2 harus langsung INVALIDATED, got %s | %s", sBear.Status, sBear.Summary)
+	}
+
+	// Bullish: Swing Low 94 (idx1), C2 di idx3 memiliki Low = 93.5. C3 berjalan menyentuh 93.5 -> langsung INVALIDATED.
+	htfBull := htfH4(true,
+		C{100, 101, 98, 99},
+		C{99, 99.5, 94, 96},
+		C{96, 98, 95, 97},
+		C{97, 98, 93.5, 97.5},
+		C{97.5, 98.5, 93.5, 98}, // C3 running menyentuh Low C2 (93.5)
+	)
+	sBull := NewEvaluator().EvaluateILA(htfBull, ltfCISD(with()...), "H4", "M15", "XAUUSD")
+	if sBull.Status != StatusInvalid || !strings.Contains(sBull.Summary, "Low C2") {
+		t.Fatalf("C3 bullish sentuh Low C2 harus langsung INVALIDATED, got %s | %s", sBull.Status, sBull.Summary)
+	}
+}
+
+func TestEvaluate_C3SentuhHighC2LaluCISDSesudahnya_Ditolak(t *testing.T) {
+	// C2 di idx3 memiliki High = 106.5. Selama C3, candle LTF pertama menyapu 106.6 (>= 106.5),
+	// lalu candle berikutnya membentuk -CISD. Sesuai alur-entry.md, CISD sesudahnya tidak dipakai.
+	htf := htfH4(true,
+		C{100, 102, 99, 101},
+		C{101, 106, 100.5, 104},
+		C{104, 105, 102, 103},
+		C{103, 106.5, 102, 102.5},
+		C{102.5, 106.6, 101.5, 102},
+	)
+	ltf := ltfCISD(with(
+		C{100.3, 106.6, 100, 102.8}, // menyentuh High C2 (106.5) di dalam C3
+		C{102.8, 103, 99, 99.2},     // break -CISD setelah sentuhan
+	)...)
+	s := NewEvaluator().EvaluateILA(htf, ltf, "H4", "M15", "XAUUSD")
+	if s.Status != StatusInvalid {
+		t.Fatalf("CISD setelah High C2 tersentuh harus ditolak (INVALIDATED), got %s | %s", s.Status, s.Summary)
+	}
+}
+
+func TestEvaluate_C3SentuhHighC2LaluCloseJadiC2Baru_C3BaruAktif(t *testing.T) {
+	// C2 lama di idx3 (High=106.5). idx4 (C3 lama) menyapu 107.0 (>= 106.5) lalu close 104 (< 106.5) -> C2 berpindah ke idx4.
+	// idx5 sekarang menjadi C3 baru (High=105 < 107.0) dan -CISD di C3 baru harus READY dengan label "CISD model 1".
+	base := ny(2025, time.June, 10, 2, 0) // 02:00 NY
+	htf := series(base, time.Hour,
+		C{100, 102, 99, 101},        // idx0 02:00
+		C{101, 106, 100.5, 104},     // idx1 03:00 Swing High 106
+		C{104, 105, 102, 103},       // idx2 04:00 candle kanan
+		C{103, 106.5, 102, 102.5},   // idx3 05:00 C2 pertama
+		C{102.5, 107.0, 102, 104.0}, // idx4 06:00 C2 berpindah (di dalam 90M cycle 06:00-12:00 NY)
+		C{104.0, 105.0, 101.5, 102}, // idx5 07:00 C3 baru running, tidak menyentuh 107.0
+	)
+	htf[5].IsClosed = false
+	ltfBase := ny(2025, time.June, 10, 6, 45) // idx6 = 07:15 NY (di dalam C3 baru 07:00-08:00 NY)
+	ltf := series(ltfBase, 5*time.Minute, with(C{100.3, 103.5, 100, 102.8}, C{102.8, 103, 99, 99.2})...)
+	s := NewEvaluator().EvaluateILA(htf, ltf, "H1", "M5", "XAUUSD")
+	if s.Status != StatusReady || s.HTFSweep == nil || s.HTFSweep.SweepCandleIndex != 4 {
+		t.Fatalf("C3 baru setelah C2 berpindah harus READY, got %s | %s", s.Status, s.Summary)
+	}
+	if s.CISD == nil || !strings.Contains(s.CISD.Details, "CISD model 1") {
+		t.Fatalf("Details CISD harus memakai label CISD model 1, got %+v", s.CISD)
 	}
 }
