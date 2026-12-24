@@ -31,6 +31,7 @@ import (
 	"ila-engine/internal/logsync"
 	"ila-engine/internal/market"
 	"ila-engine/internal/service"
+	"ila-engine/internal/sysmetrics"
 	"ila-engine/pkg/marketfeed"
 )
 
@@ -138,6 +139,11 @@ func main() {
 	go scanLoop(ctx, pub, *interval, buf, logger)
 	go rawatLoop(ctx, hasilLog, logger)
 	go pengirim.Jalankan(ctx)
+	// Hanya instance engine utama yang melaporkan metrik host VPS 1 supaya tidak
+	// terjadi sampel ganda ketika ila-2.0 dan ila-3.0 berjalan di VPS yang sama.
+	if pengirim.Aktif() && layanan == "engine" {
+		go sysmetrics.RunLoop(ctx, env("ENGINE_METRIC_NODE", "vps1"), sysmetrics.Interval, pengirim.Kirim)
+	}
 
 	lis, err := net.Listen("tcp", *addr)
 	if err != nil {
