@@ -35,16 +35,18 @@ func mapILA2Status(s string) signal.Status {
 
 func mapILA3Status(s string) signal.Status {
 	switch s {
-	// Dua titik entry ILA 3.0 sama-sama boleh dieksekusi.
-	case "READY_ENTRY_1", "READY_ENTRY_2":
+	// New ILA 3.0 + kompatibilitas dua titik entry lama.
+	case "READY_TO_ENTRY", "READY_ENTRY_1", "READY_ENTRY_2":
 		return signal.Ready
 	case "INVALIDATED":
 		return signal.Invalidated
-	// State menunggu dan perluasan diteruskan sebagai status tampilan.
-	// Sebelumnya semuanya dibuang (""), sehingga Radar tidak pernah
-	// menunjukkan kemajuan ILA 3.0 sama sekali.
 	case "WAIT_HTF_KEY_LEVEL":
 		return signal.WaitILA3HTFKeyLevel
+	case "WAIT_SSMT":
+		return signal.WaitILA3SSMT
+	case "WAIT_LTF_CISD":
+		return signal.WaitILA3CISD
+	// Kompatibilitas status ILA 3.0 lama.
 	case "WAIT_MTF_REVERSAL":
 		return signal.WaitILA3MTFReversal
 	case "WAIT_LTF_CISD_1":
@@ -68,9 +70,14 @@ func mapILA3Status(s string) signal.Status {
 // menungguLTF menandai status yang hanya bisa berubah setelah candle LTF
 // ditutup. Dipakai penjadwal evaluasi agar tidak memindai lebih sering dari
 // yang diperlukan.
+//
+// Untuk New ILA 3.0, sentuhan area HTF key level (q_masuk), swing quarter, dan
+// SSMT semuanya dinilai pada penutupan candle LTF, sehingga seluruh status
+// tunggu ILA 3.0 dijadwalkan mengikuti penutupan candle LTF.
 func menungguLTF(s signal.Status) bool {
 	switch s {
 	case signal.WaitHTFCandleClose, signal.WaitLTFCISD,
+		signal.WaitILA3HTFKeyLevel, signal.WaitILA3SSMT, signal.WaitILA3CISD,
 		signal.WaitILA3MTFReversal, signal.WaitILA3LTFCISD1,
 		signal.WaitILA3MTFFVGRetr, signal.WaitILA3LTFCISD2:
 		return true

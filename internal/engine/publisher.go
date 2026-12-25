@@ -524,7 +524,7 @@ func (p *Publisher) logGagal(symbol string, pair Pair, err error) {
 // broadcastStatus mengirim status menunggu dengan data struktur pendukung.
 func (p *Publisher) broadcastStatus(symbol string, pair Pair, status signal.Status, now time.Time, res *Result, feed string) {
 	dir := "NEUTRAL"
-	var summary, nextAction, sequenceState string
+	var summary, nextAction, sequenceState, quarterInfo, ssmtResult string
 	var htfSweep *ila.HTFSweep
 	var cisd *ila.CISD
 
@@ -537,6 +537,8 @@ func (p *Publisher) broadcastStatus(symbol string, pair Pair, status signal.Stat
 		htfSweep = res.HTFSweep
 		cisd = res.CISD
 		sequenceState = res.SequenceState
+		quarterInfo = res.QuarterInfo
+		ssmtResult = res.SSMTResult
 	}
 
 	p.broadcastMu.Lock()
@@ -554,6 +556,8 @@ func (p *Publisher) broadcastStatus(symbol string, pair Pair, status signal.Stat
 		HTFSweep:      htfSweep,
 		CISD:          cisd,
 		SequenceState: sequenceState,
+		QuarterInfo:   quarterInfo,
+		SSMTResult:    ssmtResult,
 		FeedSource:    feed,
 		PublishedAt:   now,
 		ExpiresAt:     now.Add(signal.TTLUntuk(pair.LTF)),

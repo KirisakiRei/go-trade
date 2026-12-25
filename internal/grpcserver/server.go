@@ -355,6 +355,10 @@ func statusOf(s signal.Status) enginev1.SignalStatus {
 		return enginev1.SignalStatus_ILA3_EXPANSION_2_ACTIVE
 	case signal.ILA3TargetReached:
 		return enginev1.SignalStatus_ILA3_TARGET_REACHED
+	case signal.WaitILA3SSMT:
+		return enginev1.SignalStatus_WAIT_ILA3_SSMT
+	case signal.WaitILA3CISD:
+		return enginev1.SignalStatus_WAIT_ILA3_CISD
 	default:
 		return enginev1.SignalStatus_SIGNAL_STATUS_UNSPECIFIED
 	}

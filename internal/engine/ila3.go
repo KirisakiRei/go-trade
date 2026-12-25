@@ -1,8 +1,8 @@
-// Adapter ILA 3.0: memanggil evaluator yang sudah ada.
+// Adapter New ILA 3.0: memanggil evaluator mandiri pkg/ila3.
 //
-// Tidak ada aturan trading di file ini. Cara memuat candle dan pasangan
-// timeframe disamakan persis dengan cmd/ila3-scanner agar hasil evaluasinya
-// identik. Semua keputusan entry/SL/TP tetap milik pkg/sequence.
+// Tidak ada aturan trading di file ini. Semua keputusan key level, quarter,
+// SSMT, CISD, entry/SL/TP tetap milik pkg/ila3. Adapter hanya mengambil candle
+// HTF/LTF dan menerjemahkan hasilnya ke kontrak netral engine.Result.
 package engine
 
 import (
@@ -10,17 +10,28 @@ import (
 	"fmt"
 	"strings"
 
-	"ila-engine/pkg/indicators"
+	"ila-engine/pkg/ila"
+	"ila-engine/pkg/ila3"
 	"ila-engine/pkg/marketfeed"
-	"ila-engine/pkg/sequence"
 )
 
-// ila3Preset adalah pasangan timeframe ILA 3.0 untuk setiap siklus Quarterly Theory.
-type ila3Preset struct {
-	Mode string
-	HTF  string
-	MTF  string
-	LTF  string
+const (
+	ila3HTFCandleLimit = 100
+	// Minimal 300 candle LTF agar seluruh Q1-Q4 pada Monthly (W->H4, ~168 bar),
+	// Weekly (D1->H1, ~120 bar), Daily (H4->M15, 96 bar), 90M (72 bar), dan
+	// Micro (90 bar) tercakup penuh beserta riwayat swing sebelumnya.
+	ila3LTFCandleLimit = 300
+)
+
+// ILA3Pairs adalah 5 pasangan timeframe aktif New ILA 3.0 (Monthly s.d. Micro).
+// Didefinisikan terpisah dari ILA2Pairs agar ILA 3.0 dapat dikustomisasi
+// secara mandiri tanpa menyentuh ILA 2.0.
+var ILA3Pairs = []Pair{
+	{HTF: "W", LTF: "H4"},
+	{HTF: "D1", LTF: "H1"},
+	{HTF: "H4", LTF: "M15"},
+	{HTF: "H1", LTF: "M5"},
+	{HTF: "M15", LTF: "M1"},
 }
 
 // normTF membakukan penulisan timeframe agar toleran terhadap berbagai format (mis. H4 vs 4H, M15 vs 15m).
@@ -46,47 +57,25 @@ func normTF(s string) string {
 	}
 }
 
-var ila3Presets = []ila3Preset{
-	{Mode: "Daily Cycle (New Day)", HTF: "4H", MTF: "1H", LTF: "5m"},
-	{Mode: "Weekly Cycle (New Week)", HTF: "D", MTF: "4H", LTF: "15m"},
-	{Mode: "90M Cycle (Intraday)", HTF: "1H", MTF: "15m", LTF: "5m"},
-	{Mode: "Monthly Cycle (New Month)", HTF: "W", MTF: "4H", LTF: "1H"},
-}
-
-// CorrelationMap memasangkan simbol dengan pembanding SMT-nya.
-// Salinan nilai dari cmd/ila3-scanner; pemetaan ini bukan aturan entry.
-var correlationMap = map[string]string{
-	"XAUUSD": "XAGUSD",
-	"EURUSD": "GBPUSD",
-	"USTEC":  "US500",
-	"NAS100": "US500",
-	"US100":  "US500",
-}
-
-// ila3Evaluator membungkus evaluator sequence ILA 3.0.
+// ila3Evaluator membungkus evaluator New ILA 3.0 (pkg/ila3).
 type ila3Evaluator struct {
-	feed     marketfeed.Provider
-	eval     *sequence.Evaluator
-	pairs    []Pair
-	presetOf map[string]ila3Preset
+	feed   marketfeed.Provider
+	eval   *ila3.Evaluator
+	pairs  []Pair
+	pairOf map[string]Pair
 }
 
-// NewILA3Evaluator merangkai adapter ILA 3.0.
+// NewILA3Evaluator merangkai adapter New ILA 3.0.
 func NewILA3Evaluator(feed marketfeed.Provider) Evaluator {
 	e := &ila3Evaluator{
-		feed:     feed,
-		eval:     sequence.NewEvaluator(),
-		presetOf: make(map[string]ila3Preset, len(ila3Presets)*2),
+		feed:   feed,
+		eval:   ila3.NewEvaluator(),
+		pairs:  append([]Pair(nil), ILA3Pairs...),
+		pairOf: make(map[string]Pair, len(ILA3Pairs)*2),
 	}
-	// Slot dikunci per (htf, ltf) dan bentuk normalisasinya agar bisa dipetakan balik ke preset saat evaluasi.
-	seen := make(map[string]ila3Preset, len(ila3Presets)*2)
-	for _, p := range ila3Presets {
-		seen[p.HTF+"|"+p.LTF] = p
-		seen[normTF(p.HTF)+"|"+normTF(p.LTF)] = p
-	}
-	e.presetOf = seen
-	for _, p := range ila3Presets {
-		e.pairs = append(e.pairs, Pair{HTF: p.HTF, LTF: p.LTF})
+	for _, p := range ILA3Pairs {
+		e.pairOf[p.HTF+"|"+p.LTF] = p
+		e.pairOf[normTF(p.HTF)+"|"+normTF(p.LTF)] = p
 	}
 	return e
 }
@@ -96,65 +85,108 @@ func (e *ila3Evaluator) StrategyVersion() string { return "ila-3.0" }
 func (e *ila3Evaluator) Pairs() []Pair { return e.pairs }
 
 func (e *ila3Evaluator) Evaluate(symbol, htf, ltf string) (*Result, error) {
-	preset, ok := e.presetOf[htf+"|"+ltf]
+	canon, ok := e.pairOf[htf+"|"+ltf]
 	if !ok {
-		preset, ok = e.presetOf[normTF(htf)+"|"+normTF(ltf)]
+		canon, ok = e.pairOf[normTF(htf)+"|"+normTF(ltf)]
 	}
 	if !ok {
 		return nil, fmt.Errorf("pasangan timeframe ILA 3.0 tidak dikenal: %s->%s", htf, ltf)
 	}
 
 	ctx := context.Background()
-	hCandles, err := e.feed.FetchCandles(ctx, symbol, preset.HTF, 40)
+	hCandles, err := e.feed.FetchCandles(ctx, symbol, canon.HTF, ila3HTFCandleLimit)
 	if err != nil {
-		return nil, fmt.Errorf("candle HTF %s: %w", preset.HTF, err)
+		return nil, fmt.Errorf("candle HTF %s: %w", canon.HTF, err)
 	}
-	mCandles, err := e.feed.FetchCandles(ctx, symbol, preset.MTF, 40)
+	lCandles, err := e.feed.FetchCandles(ctx, symbol, canon.LTF, ila3LTFCandleLimit)
 	if err != nil {
-		return nil, fmt.Errorf("candle MTF %s: %w", preset.MTF, err)
-	}
-	lCandles, err := e.feed.FetchCandles(ctx, symbol, preset.LTF, 40)
-	if err != nil {
-		return nil, fmt.Errorf("candle LTF %s: %w", preset.LTF, err)
+		return nil, fmt.Errorf("candle LTF %s: %w", canon.LTF, err)
 	}
 
-	baseSym, inlineFeed := marketfeed.SplitTarget(symbol)
-	corrSym := correlationMap[baseSym]
-	var corrCandles []indicators.Candle
-	if corrSym != "" {
-		corrTarget := corrSym
-		if inlineFeed != "" {
-			corrTarget = inlineFeed + ":" + corrSym
-		}
-		// Pembanding SMT boleh gagal: evaluator menanganinya sebagai tanpa SMT.
-		corrCandles, _ = e.feed.FetchCandles(ctx, corrTarget, preset.MTF, 40)
+	baseSym, _ := marketfeed.SplitTarget(symbol)
+	if baseSym == "" {
+		baseSym = symbol
 	}
 
-	setup := e.eval.EvaluateSequence(hCandles, mCandles, lCandles, corrCandles,
-		preset.HTF, preset.MTF, preset.LTF, baseSym, corrSym)
+	setup := e.eval.EvaluateILA3(hCandles, lCandles, canon.HTF, canon.LTF, baseSym)
 	if setup == nil {
 		return nil, nil
 	}
 
+	status := setup.Status
+	summary := setup.Summary
+	nextAction := setup.NextAction
+
+	// Penjagaan freshness khusus live engine: entry New ILA 3.0 terjadi tepat di
+	// close candle konfirmasi CISD. Bila candle konfirmasi sudah berlalu di bar
+	// sebelumnya (mis. setelah restart engine), jangan terbitkan ulang sebagai
+	// READY_TO_ENTRY basi.
+	if status == ila3.StatusReady && setup.CISD != nil && setup.CISD.ConfirmIndex < setup.LastClosedLTFIndex {
+		status = ila3.StatusWaitLTFCISD
+		nextAction = fmt.Sprintf("⏳ CISD sebelumnya sudah lewat (candle close lalu), tetap memantau %s selama HTF key level valid.", canon.LTF)
+		summary = fmt.Sprintf("%s | %s", setup.QuarterInfo, nextAction)
+	}
+
 	res := &Result{
-		Status:        string(setup.State),
+		Status:        status,
 		Direction:     directionOf(setup.Bias),
 		Entry:         setup.EntryPrice,
 		StopLoss:      setup.StopLoss,
 		TakeProfit:    setup.TakeProfit,
 		RiskReward:    setup.RiskReward,
-		Summary:       setup.Summary,
-		NextAction:    setup.NextAction,
-		SequenceState: string(setup.State),
-		SSMTResult:    setup.SSMTResult.Details,
-		QuarterInfo:   setup.QuarterInfo.Description,
-	}
-	if setup.SetupType != sequence.SetupNone {
-		res.SetupType = string(setup.SetupType)
-	}
-	if setup.NestedExecution != nil {
-		res.CriticalZoneTP = setup.NestedExecution.CriticalZoneTP
-		res.FinalZoneTP = setup.NestedExecution.FinalZoneTP
+		PassedMinRR:   setup.PassedMinRR,
+		Summary:       summary,
+		NextAction:    nextAction,
+		SequenceState: status,
+		QuarterInfo:   setup.QuarterInfo,
+		SSMTResult:    setup.SSMTResult,
+		HTFSweep:      ila3HTFToTransport(setup),
+		CISD:          ila3CISDToTransport(setup.CISD),
 	}
 	return res, nil
+}
+
+// ila3HTFToTransport memetakan konteks HTF New ILA 3.0 ke struct transport gRPC
+// agar dashboard/chart dapat menggambar zona key level tanpa membuat pkg/ila3
+// bergantung pada pkg/ila.
+func ila3HTFToTransport(setup *ila3.ILA3Setup) *ila.HTFSweep {
+	if setup == nil || setup.HTFContext == nil {
+		return nil
+	}
+	ctx := setup.HTFContext
+	out := &ila.HTFSweep{
+		Detected:        ctx.Detected,
+		Direction:       ctx.Direction,
+		SweepCandle:     ctx.EnterCandle,
+		SweepTime:       ctx.EnterTime,
+		StopLoss:        setup.StopLoss,
+		TargetDOL:       setup.TakeProfit,
+		Details:         ctx.Details,
+	}
+	if ctx.FVG != nil {
+		out.FVG = &ila.FVG{
+			Type:        ila.FVGType(ctx.FVG.Type),
+			Top:         ctx.FVG.Top,
+			Bottom:      ctx.FVG.Bottom,
+			Candle3Time: ctx.FVG.Candle3Time,
+		}
+	}
+	return out
+}
+
+func ila3CISDToTransport(c *ila3.CISD) *ila.CISD {
+	if c == nil {
+		return nil
+	}
+	return &ila.CISD{
+		Detected:    c.Detected,
+		Direction:   c.Direction,
+		RefCandle:   c.RefCandle,
+		BreakCandle: c.ConfirmCandle,
+		BreakTime:   c.ConfirmTime,
+		CISDLevel:   c.Level,
+		ExtremeSL:   c.ExtremeSL,
+		EntryPrice:  c.EntryPrice,
+		Details:     c.Details,
+	}
 }

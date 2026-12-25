@@ -43,6 +43,9 @@ const (
 	WaitILA3LTFCISD2     Status = "WAIT_ILA3_LTF_CISD_2"
 	ILA3Expansion2Active Status = "ILA3_EXPANSION_2_ACTIVE"
 	ILA3TargetReached    Status = "ILA3_TARGET_REACHED"
+	// New ILA 3.0 (Quarterly Theory + SSMT + CISD).
+	WaitILA3SSMT Status = "WAIT_ILA3_SSMT"
+	WaitILA3CISD Status = "WAIT_ILA3_CISD"
 )
 
 // Action adalah jenis perubahan yang dikirim ke Runner.

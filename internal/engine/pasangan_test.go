@@ -176,16 +176,16 @@ func TestILA3CyclePairsAndNormalization(t *testing.T) {
 	}
 
 	pairs := eval.Pairs()
-	if len(pairs) != 4 {
-		t.Fatalf("expected 4 cycle pairs for ILA 3.0, got %d", len(pairs))
+	if len(pairs) != 5 {
+		t.Fatalf("expected 5 cycle pairs for New ILA 3.0, got %d", len(pairs))
 	}
 
-	// Pastikan ke-4 siklus terdaftar
 	expectedCycles := map[string]bool{
-		"4H|5m": true, // Daily
-		"D|15m": true, // Weekly
-		"1H|5m": true, // 90M
-		"W|1H":  true, // Monthly
+		"W|H4":   true, // Monthly
+		"D1|H1":  true, // Weekly
+		"H4|M15": true, // Daily
+		"H1|M5":  true, // 90M
+		"M15|M1": true, // Micro
 	}
 	for _, p := range pairs {
 		k := p.HTF + "|" + p.LTF
@@ -194,32 +194,33 @@ func TestILA3CyclePairsAndNormalization(t *testing.T) {
 		}
 	}
 
-	// Uji toleransi normalisasi timeframe
 	normCases := []struct {
 		inputHTF string
 		inputLTF string
-		wantMode string
+		want     Pair
 	}{
-		{"4H", "5m", "Daily Cycle (New Day)"},
-		{"H4", "M5", "Daily Cycle (New Day)"},
-		{"D", "15m", "Weekly Cycle (New Week)"},
-		{"D1", "M15", "Weekly Cycle (New Week)"},
-		{"1H", "5m", "90M Cycle (Intraday)"},
-		{"H1", "M5", "90M Cycle (Intraday)"},
-		{"W", "1H", "Monthly Cycle (New Month)"},
-		{"W1", "H1", "Monthly Cycle (New Month)"},
+		{"W", "H4", Pair{HTF: "W", LTF: "H4"}},
+		{"W1", "4H", Pair{HTF: "W", LTF: "H4"}},
+		{"D", "1H", Pair{HTF: "D1", LTF: "H1"}},
+		{"D1", "H1", Pair{HTF: "D1", LTF: "H1"}},
+		{"4H", "15m", Pair{HTF: "H4", LTF: "M15"}},
+		{"H4", "M15", Pair{HTF: "H4", LTF: "M15"}},
+		{"1H", "5m", Pair{HTF: "H1", LTF: "M5"}},
+		{"H1", "M5", Pair{HTF: "H1", LTF: "M5"}},
+		{"15m", "1m", Pair{HTF: "M15", LTF: "M1"}},
+		{"M15", "M1", Pair{HTF: "M15", LTF: "M1"}},
 	}
 
 	ila3Eval := eval.(*ila3Evaluator)
 	for _, tc := range normCases {
-		p, ok := ila3Eval.presetOf[tc.inputHTF+"|"+tc.inputLTF]
+		p, ok := ila3Eval.pairOf[tc.inputHTF+"|"+tc.inputLTF]
 		if !ok {
-			p, ok = ila3Eval.presetOf[normTF(tc.inputHTF)+"|"+normTF(tc.inputLTF)]
+			p, ok = ila3Eval.pairOf[normTF(tc.inputHTF)+"|"+normTF(tc.inputLTF)]
 		}
 		if !ok {
-			t.Errorf("pair %s|%s not found in presetOf", tc.inputHTF, tc.inputLTF)
-		} else if p.Mode != tc.wantMode {
-			t.Errorf("pair %s|%s expected mode %s, got %s", tc.inputHTF, tc.inputLTF, tc.wantMode, p.Mode)
+			t.Errorf("pair %s|%s not found in pairOf", tc.inputHTF, tc.inputLTF)
+		} else if p != tc.want {
+			t.Errorf("pair %s|%s expected %v, got %v", tc.inputHTF, tc.inputLTF, tc.want, p)
 		}
 	}
 }
@@ -263,15 +264,14 @@ func TestPairsForDenganNormalisasiBerbeda(t *testing.T) {
 	reg := NewRegistry()
 	pub := NewPublisher(eval, reg, Version{Strategy: "ila-3.0"}, slog.Default())
 
-	// Runner meminta pasangan dalam format huruf besar (mis. 4H-5M dari NormalizeTimeframe),
-	// sedangkan preset evaluator mendefinisikan 4H-5m.
+	// Runner meminta pasangan dalam berbagai alias (4H-15M, H4-M15, D-1H).
 	reg.Add(Subscriber{
 		ID:      "runner-ila3",
 		Symbols: map[string]struct{}{"XAUUSD": {}},
 		Pairs: []Pair{
-			{HTF: "4H", LTF: "5M"},
-			{HTF: "H4", LTF: "M5"}, // variasi lain yang sama
-			{HTF: "D1", LTF: "15M"},
+			{HTF: "4H", LTF: "15M"},
+			{HTF: "H4", LTF: "M15"}, // variasi lain yang sama
+			{HTF: "D", LTF: "1H"},
 		},
 	})
 
@@ -280,10 +280,9 @@ func TestPairsForDenganNormalisasiBerbeda(t *testing.T) {
 		t.Fatalf("pairsFor harus menghasilkan 2 pasangan kanonikal unik, dapat %d: %v", len(pairs), pairs)
 	}
 
-	// Pastikan pasangan kanonikal evaluator yang dikembalikan
 	expected := map[Pair]bool{
-		{HTF: "4H", LTF: "5m"}: true,
-		{HTF: "D", LTF: "15m"}: true,
+		{HTF: "H4", LTF: "M15"}: true,
+		{HTF: "D1", LTF: "H1"}:  true,
 	}
 	for _, p := range pairs {
 		if !expected[p] {

@@ -13,6 +13,8 @@ import (
 func TestStatusOfILA3(t *testing.T) {
 	cases := map[signal.Status]enginev1.SignalStatus{
 		signal.WaitILA3HTFKeyLevel:  enginev1.SignalStatus_WAIT_ILA3_HTF_KEY_LEVEL,
+		signal.WaitILA3SSMT:         enginev1.SignalStatus_WAIT_ILA3_SSMT,
+		signal.WaitILA3CISD:         enginev1.SignalStatus_WAIT_ILA3_CISD,
 		signal.WaitILA3MTFReversal:  enginev1.SignalStatus_WAIT_ILA3_MTF_REVERSAL,
 		signal.WaitILA3LTFCISD1:     enginev1.SignalStatus_WAIT_ILA3_LTF_CISD_1,
 		signal.ILA3Expansion1Active: enginev1.SignalStatus_ILA3_EXPANSION_1_ACTIVE,

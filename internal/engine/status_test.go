@@ -12,6 +12,8 @@ import (
 func TestMapILA3StatusMempertahankanKemajuan(t *testing.T) {
 	cases := map[string]signal.Status{
 		"WAIT_HTF_KEY_LEVEL":   signal.WaitILA3HTFKeyLevel,
+		"WAIT_SSMT":            signal.WaitILA3SSMT,
+		"WAIT_LTF_CISD":        signal.WaitILA3CISD,
 		"WAIT_MTF_REVERSAL":    signal.WaitILA3MTFReversal,
 		"WAIT_LTF_CISD_1":      signal.WaitILA3LTFCISD1,
 		"EXPANSION_1_ACTIVE":   signal.ILA3Expansion1Active,
@@ -36,7 +38,7 @@ func TestMapILA3StatusMempertahankanKemajuan(t *testing.T) {
 // dieksekusi lewat status Ready. Status tampilan tidak boleh mengubah izin
 // eksekusi.
 func TestMapILA3EntryTetapReady(t *testing.T) {
-	for _, internal := range []string{"READY_ENTRY_1", "READY_ENTRY_2"} {
+	for _, internal := range []string{"READY_TO_ENTRY", "READY_ENTRY_1", "READY_ENTRY_2"} {
 		if got := mapStatus("ila-3.0", internal); got != signal.Ready {
 			t.Errorf("mapStatus(ila-3.0, %q) = %q, ingin %q", internal, got, signal.Ready)
 		}
@@ -57,6 +59,9 @@ func TestMenungguLTF(t *testing.T) {
 	ya := []signal.Status{
 		signal.WaitHTFCandleClose,
 		signal.WaitLTFCISD,
+		signal.WaitILA3HTFKeyLevel,
+		signal.WaitILA3SSMT,
+		signal.WaitILA3CISD,
 		signal.WaitILA3MTFReversal,
 		signal.WaitILA3LTFCISD1,
 		signal.WaitILA3MTFFVGRetr,
@@ -70,7 +75,6 @@ func TestMenungguLTF(t *testing.T) {
 
 	tidak := []signal.Status{
 		signal.WaitHTFSweep,
-		signal.WaitILA3HTFKeyLevel,
 		signal.Ready,
 	}
 	for _, s := range tidak {
