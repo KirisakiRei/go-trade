@@ -41,7 +41,7 @@ func main() {
 		strategy     = flag.String("strategy", env("ENGINE_STRATEGY", "ila-2.0"), "strategi: ila-2.0 | ila-3.0")
 		symbols      = flag.String("symbols", env("ENGINE_SYMBOLS", ""), "simbol awal, pisahkan koma; kosong berarti menunggu langganan Runner")
 		interval     = flag.Duration("interval", envDuration("ENGINE_EVAL_INTERVAL", 5*time.Second), "jeda antar evaluasi")
-		candleBuffer = flag.Duration("candle-buffer", envDuration("ENGINE_CANDLE_BUFFER", 1500*time.Millisecond), "buffer setelah candle close sebelum evaluasi")
+		candleBuffer = flag.Duration("candle-buffer", envDuration("ENGINE_CANDLE_BUFFER", 3500*time.Millisecond), "buffer setelah candle close sebelum evaluasi")
 		certFile     = flag.String("tls-cert", env("ENGINE_MTLS_CERT", ""), "sertifikat server (kosong = tanpa TLS)")
 		keyFile      = flag.String("tls-key", env("ENGINE_MTLS_KEY", ""), "kunci server")
 		caFile       = flag.String("tls-ca", env("ENGINE_MTLS_CA", ""), "CA klien untuk mTLS")
@@ -198,7 +198,7 @@ func main() {
 }
 
 // nextScanDelay menyelaraskan jadwal bangun scanLoop agar selalu tepat pada
-// pergantian menit + candleBuffer (mis. :01.500), sambil tetap menjaga jeda
+// pergantian menit + candleBuffer (mis. :03.500), sambil tetap menjaga jeda
 // maksimum sebesar interval untuk menangani subscriber baru atau sinyal expire.
 func nextScanDelay(now time.Time, buffer, interval time.Duration) time.Duration {
 	if interval <= 0 {

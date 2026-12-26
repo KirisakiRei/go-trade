@@ -223,7 +223,10 @@ func evalCand(c htfCand, htf, ltf []indicators.Candle, cycle TimeCycle, htfK, lt
 	}
 	c2 := r.C2Index
 	if c2+1 >= n {
-		return outcome{rank: rankC3NotStarted, status: StatusWaitC2, note: "C2 aktif, C3 belum dimulai."}
+		// Gunakan StatusC2Running (WAIT_HTF_CANDLE_CLOSE) agar penjadwal Publisher
+		// mengevaluasi ulang pada candle LTF berikutnya jika feed telat menerbitkan
+		// candle C3, bukan tidur satu bar HTF penuh.
+		return outcome{rank: rankC3NotStarted, status: StatusC2Running, note: "C2 aktif, C3 belum dimulai."}
 	}
 	c3 := htf[c2+1]
 	o := outcome{c3Start: c3.Timestamp, c3End: candleEnd(c3.Timestamp, htfK)}

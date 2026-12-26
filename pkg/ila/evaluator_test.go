@@ -286,3 +286,22 @@ func TestEvaluate_C3SentuhHighC2LaluCloseJadiC2Baru_C3BaruAktif(t *testing.T) {
 		t.Fatalf("Details CISD harus memakai label CISD model 1, got %+v", s.CISD)
 	}
 }
+
+func TestEvaluate_C2Aktif_C3BelumMulai_TetapTungguLTF(t *testing.T) {
+	// C2 baru saja close di indeks terakhir (n-1) dan candle C3 belum muncul dari feed.
+	// Status harus WAIT_HTF_CANDLE_CLOSE (StatusC2Running) agar penjadwal tetap retry di LTF,
+	// bukan WAIT_HTF_SWEEP yang membuat engine tidur satu bar HTF penuh.
+	htf := htfH4(false,
+		C{100, 102, 99, 101},
+		C{101, 106, 100.5, 104},
+		C{104, 105, 102, 103},
+		C{103, 106.5, 102, 102.5}, // C2 closed, belum ada C3
+	)
+	s := NewEvaluator().EvaluateILA(htf, ltfCISD(with()...), "H4", "M15", "BTCUSDT")
+	if s.Status != StatusC2Running {
+		t.Fatalf("C2 aktif tanpa C3 harus %s agar retry LTF, got %s | %s", StatusC2Running, s.Status, s.Summary)
+	}
+	if s.EntryPrice != 0 || s.HTFSweep == nil || s.HTFSweep.SweepInProgress {
+		t.Fatalf("harus belum siap entry dan bukan SweepInProgress: entry=%v sweep=%+v", s.EntryPrice, s.HTFSweep)
+	}
+}
