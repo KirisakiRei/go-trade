@@ -42,6 +42,7 @@ func main() {
 		symbols      = flag.String("symbols", env("ENGINE_SYMBOLS", ""), "simbol awal, pisahkan koma; kosong berarti menunggu langganan Runner")
 		interval     = flag.Duration("interval", envDuration("ENGINE_EVAL_INTERVAL", 5*time.Second), "jeda antar evaluasi")
 		candleBuffer = flag.Duration("candle-buffer", envDuration("ENGINE_CANDLE_BUFFER", 3500*time.Millisecond), "buffer setelah candle close sebelum evaluasi")
+		scanWorkers  = flag.Int("scan-workers", envInt("ENGINE_SCAN_WORKERS", 8), "jumlah pekerja paralel evaluasi slot")
 		certFile     = flag.String("tls-cert", env("ENGINE_MTLS_CERT", ""), "sertifikat server (kosong = tanpa TLS)")
 		keyFile      = flag.String("tls-key", env("ENGINE_MTLS_KEY", ""), "kunci server")
 		caFile       = flag.String("tls-ca", env("ENGINE_MTLS_CA", ""), "CA klien untuk mTLS")
@@ -87,18 +88,20 @@ func main() {
 	reg := engine.NewRegistry()
 
 	// Satu penyedia data dipakai bersama oleh evaluator dan publisher: evaluator
-	// menarik lilin, publisher menyelaraskan feed pilihan admin per simbol.
+	// menarik lilin lewat cache boundary-aware + singleflight agar hemat upstream,
+	// sedangkan publisher menyelaraskan feed pilihan admin per simbol.
 	feed := marketfeed.NewMultiFeedProvider()
+	cachedFeed := marketfeed.NewCachedProvider(feed)
 
 	var evaluator engine.Evaluator
 	switch *strategy {
 	case "ila-3.0":
-		evaluator = engine.NewILA3Evaluator(feed)
+		evaluator = engine.NewILA3Evaluator(cachedFeed)
 	default:
 		if *strategy != "ila-2.0" {
 			logger.Warn("strategi tidak dikenal, memakai ila-2.0", "diminta", *strategy)
 		}
-		evaluator = engine.NewILA2Evaluator(service.NewILA2Service(feed))
+		evaluator = engine.NewILA2Evaluator(service.NewILA2Service(cachedFeed))
 	}
 
 	ver := engine.Version{Engine: *version, Strategy: evaluator.StrategyVersion()}
@@ -110,7 +113,8 @@ func main() {
 	}
 	pub := engine.NewPublisher(evaluator, reg, ver, logger).
 		DenganJadwalLilin(buf).
-		DenganFeedRouter(feed)
+		DenganFeedRouter(feed).
+		DenganScanWorkers(*scanWorkers)
 
 	// Simbol dari konfigurasi dijadikan pelanggan tetap agar engine bisa
 	// dipakai tanpa Runner selama pengujian.

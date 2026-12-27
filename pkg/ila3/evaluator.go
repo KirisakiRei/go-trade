@@ -9,7 +9,8 @@ package ila3
 //   3. Dua syarat dengan urutan bebas:
 //      (a) Candle LTF masuk area HTF key level (wick/body) -> q_masuk dari open candle LTF.
 //      (b) SSMT di dalam cycle (pasangan berurutan Q1-Q2/Q2-Q3/Q3-Q4 sesuai tabel q_masuk,
-//          wajib swing 3-candle terkonfirmasi di quarter baru, HTF key level masih valid).
+//          sah segera saat harga pada quarter baru menembus strictly level swing quarter
+//          sebelumnya — Opsi 1A — termasuk saat candle LTF masih berjalan, HTF KL masih valid).
 //   4. LTF CISD (cisd.md, wajib ERL, Model 1/2/3, close body tembus open pertama) terbentuk
 //      setelah langkah 3. Tidak dibatasi quarter atau cycle.
 //      Bila HTF key level invalid (FTM, iFVG, atau digantikan) sebelum CISD terkonfirmasi,
@@ -43,13 +44,13 @@ type htfCandidate struct {
 }
 
 type candOutcome struct {
-	rank        int
-	status      string
-	cand        htfCandidate
-	firstTouch  *klTouch
-	ssmt        *SSMT
-	cisd        *CISD
-	note        string
+	rank       int
+	status     string
+	cand       htfCandidate
+	firstTouch *klTouch
+	ssmt       *SSMT
+	cisd       *CISD
+	note       string
 }
 
 const (

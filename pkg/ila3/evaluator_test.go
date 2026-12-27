@@ -124,3 +124,40 @@ func TestEvaluatorRejectsInvalidTimeframePair(t *testing.T) {
 		t.Fatalf("pasangan tidak sesuai tabel wajib tidak ready, dapat %s", s.Status)
 	}
 }
+
+// TestEvaluatorHTFRunningCandleAllowsEntryWithoutWaitingHTFClose memastikan sesuai
+// klarifikasi HTF close timing: selama candle HTF terbaru masih berjalan (IsClosed=false)
+// sehingga HTF key level masih valid, konfirmasi CISD di LTF langsung menghasilkan READY_TO_ENTRY.
+func TestEvaluatorHTFRunningCandleAllowsEntryWithoutWaitingHTFClose(t *testing.T) {
+	// HTF Daily SIBI [110..113] terbentuk 5 Des, candle Daily terbaru 9 Des masih RUNNING (IsClosed=false)
+	// bahkan dengan harga sementara di atas 113 (belum close, sehingga belum menjadi iFVG!).
+	htf := []indicators.Candle{
+		mkCandle(nyTime(2026, time.December, 3, 18, 0), 116, 117, 113, 114, true),
+		mkCandle(nyTime(2026, time.December, 4, 18, 0), 114, 114.5, 108, 109, true),
+		mkCandle(nyTime(2026, time.December, 5, 18, 0), 109, 110, 105, 106, true),
+		mkCandle(nyTime(2026, time.December, 6, 18, 0), 106, 108, 105, 107, true),
+		mkCandle(nyTime(2026, time.December, 7, 18, 0), 107, 109.2, 106, 108.5, true),
+		mkCandle(nyTime(2026, time.December, 8, 18, 0), 108.5, 111.5, 107, 109, true),
+		mkCandle(nyTime(2026, time.December, 9, 18, 0), 109, 114.5, 108.5, 113.8, false), // running HTF!
+	}
+
+	ltf := []indicators.Candle{
+		// Q2 Selasa SH = 109.0
+		mkCandle(nyTime(2026, time.December, 8, 1, 0), 105, 107, 104, 106.5, true),
+		mkCandle(nyTime(2026, time.December, 8, 2, 0), 106.5, 109.0, 106, 108, true),
+		mkCandle(nyTime(2026, time.December, 8, 3, 0), 108, 108.2, 105, 106, true),
+		// Q3 Rabu: 1 candle menembus 109.0 & masuk SIBI >= 110 (Opsi 1A langsung sah!)
+		mkCandle(nyTime(2026, time.December, 9, 1, 0), 106, 111.2, 105.5, 109.5, true),
+		// LTF SH = 109.5 lalu -CISD terkonfirmasi di hari yang sama saat HTF Daily masih berjalan
+		mkCandle(nyTime(2026, time.December, 9, 2, 0), 109.5, 111.6, 108.8, 110.2, true),
+		mkCandle(nyTime(2026, time.December, 9, 3, 0), 110.2, 110.5, 107.0, 107.5, true), // bentuk LTF SH = 111.6
+		mkCandle(nyTime(2026, time.December, 9, 4, 0), 107.5, 111.8, 107.2, 111.0, true), // sapu wick LTF SH 111.6
+		mkCandle(nyTime(2026, time.December, 9, 5, 0), 111.0, 111.1, 106.0, 106.5, true), // -CISD confirm!
+	}
+
+	ev := NewEvaluator()
+	ready := ev.EvaluateILA3(htf, ltf, "D1", "H1", "XAUUSD")
+	if ready.Status != StatusReady || ready.Bias != DirBearish {
+		t.Fatalf("saat HTF masih running & LTF CISD terkonfirmasi wajib langsung READY_TO_ENTRY, dapat %s (%s)", ready.Status, ready.Summary)
+	}
+}

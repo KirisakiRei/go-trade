@@ -148,7 +148,7 @@ const (
 	SSMTPairQ3Q4 SSMTPair = "Q3-Q4"
 )
 
-// SSMT mencatat peristiwa high/low swing quarter baru menembus quarter sebelumnya.
+// SSMT mencatat peristiwa harga pada quarter baru menembus level swing quarter sebelumnya (RnD 1A).
 type SSMT struct {
 	Cycle        TimeCycle `json:"cycle"`
 	CycleStart   time.Time `json:"cycle_start"`
@@ -158,8 +158,8 @@ type SSMT struct {
 	CurrQuarter  Quarter   `json:"curr_quarter"`
 	PrevSwing    SwingERL  `json:"prev_swing"`
 	CurrSwing    SwingERL  `json:"curr_swing"`
-	ConfirmIndex int       `json:"confirm_index"` // RightIndex swing quarter baru di LTF
-	ConfirmTime  time.Time `json:"confirm_time"`  // waktu close candle kanan swing quarter baru
+	ConfirmIndex int       `json:"confirm_index"` // Index candle LTF pertama yang menembus level prev quarter
+	ConfirmTime  time.Time `json:"confirm_time"`  // Waktu konfirmasi/tembus candle LTF
 	Label        string    `json:"label"`
 }
 

@@ -7,34 +7,43 @@ import (
 	"ila-engine/pkg/indicators"
 )
 
-func TestSSMTRnD1BRequiresConfirmedSwingInNewQuarter(t *testing.T) {
+func TestSSMTRnD1AValidatesImmediatelyOnBreakIncludingRunningCandle(t *testing.T) {
 	// 90M cycle blok 18:00-00:00 NY (5m LTF):
 	// Q1: 18:00-19:30, Q2: 19:30-21:00.
 	klFormed := nyTime(2026, time.December, 7, 18, 0)
 	touchFn := func(c indicators.Candle) bool { return c.High >= 100.0 }
 
 	// Q1 punya swing high terkonfirmasi di 18:10 (level 101).
-	// Q2 di 19:35 hanya 1 candle menembus 101 (high=103), candle kanannya BELUM lebih rendah.
-	ltf := []indicators.Candle{
+	// Q2 di 19:35 hanya menyamai 101 (==) -> belum menembus (wajib strictly >).
+	ltfEqual := []indicators.Candle{
 		mkCandle(nyTime(2026, time.December, 7, 18, 5), 98, 99, 97, 98.5, true),
 		mkCandle(nyTime(2026, time.December, 7, 18, 10), 98.5, 101, 98, 100.2, true), // Q1 SH=101 + touch KL>=100
 		mkCandle(nyTime(2026, time.December, 7, 18, 15), 100.2, 100.5, 98, 99, true),
 		mkCandle(nyTime(2026, time.December, 7, 19, 30), 99, 100.8, 98.5, 100.5, true),
-		mkCandle(nyTime(2026, time.December, 7, 19, 35), 100.5, 103.0, 100.0, 102.5, true), // tembus 101 tapi belum ada candle kanan
+		mkCandle(nyTime(2026, time.December, 7, 19, 35), 100.5, 101.0, 100.0, 100.8, true), // == 101, bukan break
+	}
+	touchesEq := collectKLTouches(ltfEqual, lastClosedIndex(ltfEqual), Cycle90M, TFM5, klFormed, time.Time{}, touchFn)
+	if m := detectSSMTMatches(ltfEqual, lastClosedIndex(ltfEqual), Cycle90M, TFM5, DirBearish, klFormed, time.Time{}, touchesEq); len(m) != 0 {
+		t.Fatalf("Opsi 1A: menyamai level prevQ (==) tidak boleh jadi SSMT, dapat %+v", m)
 	}
 
-	touches := collectKLTouches(ltf, len(ltf)-1, Cycle90M, TFM5, klFormed, time.Time{}, touchFn)
-	matches := detectSSMTMatches(ltf, len(ltf)-1, Cycle90M, TFM5, DirBearish, klFormed, time.Time{}, touches)
-	if len(matches) != 0 {
-		t.Fatalf("Opsi 1B: 1 candle menembus tanpa swing 3-candle terkonfirmasi dilarang jadi SSMT, dapat %+v", matches)
+	// Candle Q2 di 19:35 masih berjalan (IsClosed=false) dan wick menembus strictly > 101 (high=103)
+	// tanpa menunggu swing 3-candle di Q2 -> SSMT Q1-Q2 langsung sah di index 4!
+	ltfRunning := append([]indicators.Candle(nil), ltfEqual[:4]...)
+	ltfRunning = append(ltfRunning, mkCandle(nyTime(2026, time.December, 7, 19, 35), 100.5, 103.0, 100.0, 102.5, false))
+	touchesRun := collectKLTouches(ltfRunning, lastClosedIndex(ltfRunning), Cycle90M, TFM5, klFormed, time.Time{}, touchFn)
+	matchesRun := detectSSMTMatches(ltfRunning, lastClosedIndex(ltfRunning), Cycle90M, TFM5, DirBearish, klFormed, time.Time{}, touchesRun)
+	if len(matchesRun) != 1 || matchesRun[0].ssmt.Pair != SSMTPairQ1Q2 || matchesRun[0].ssmt.ConfirmIndex != 4 {
+		t.Fatalf("Opsi 1A: candle running yang menembus > 101 wajib langsung sah SSMT Q1-Q2 di index 4, dapat %+v", matchesRun)
 	}
 
-	// Tambahkan candle kanan di 19:40 dengan high lebih rendah (102 < 103) -> swing Q2 terkonfirmasi!
-	ltf = append(ltf, mkCandle(nyTime(2026, time.December, 7, 19, 40), 102.5, 102.0, 99.0, 99.5, true))
-	touches = collectKLTouches(ltf, len(ltf)-1, Cycle90M, TFM5, klFormed, time.Time{}, touchFn)
-	matches = detectSSMTMatches(ltf, len(ltf)-1, Cycle90M, TFM5, DirBearish, klFormed, time.Time{}, touches)
-	if len(matches) != 1 || matches[0].ssmt.Pair != SSMTPairQ1Q2 || matches[0].ssmt.ConfirmIndex != 5 {
-		t.Fatalf("setelah candle kanan close, wajib sah SSMT Q1-Q2 di index 5, dapat %+v", matches)
+	// Setelah candle index 4 close (tetap tanpa candle kanan di Q2) -> SSMT Q1-Q2 tetap sah di index 4.
+	ltfClosed := append([]indicators.Candle(nil), ltfEqual[:4]...)
+	ltfClosed = append(ltfClosed, mkCandle(nyTime(2026, time.December, 7, 19, 35), 100.5, 103.0, 100.0, 102.5, true))
+	touchesClosed := collectKLTouches(ltfClosed, lastClosedIndex(ltfClosed), Cycle90M, TFM5, klFormed, time.Time{}, touchFn)
+	matchesClosed := detectSSMTMatches(ltfClosed, lastClosedIndex(ltfClosed), Cycle90M, TFM5, DirBearish, klFormed, time.Time{}, touchesClosed)
+	if len(matchesClosed) != 1 || matchesClosed[0].ssmt.Pair != SSMTPairQ1Q2 || matchesClosed[0].ssmt.ConfirmIndex != 4 {
+		t.Fatalf("Opsi 1A: 1 candle closed yang menembus > 101 wajib sah SSMT Q1-Q2 di index 4, dapat %+v", matchesClosed)
 	}
 }
 

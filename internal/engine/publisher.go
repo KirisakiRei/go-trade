@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,10 @@ type Publisher struct {
 	// feed memilih sumber candle per simbol. Nil berarti engine memakai
 	// pemetaan bawaan penyedia data (perilaku lama).
 	feed FeedRouter
+
+	// scanWorkers menentukan jumlah goroutine paralel saat mengevaluasi slot
+	// yang due dalam satu siklus scan (default 8).
+	scanWorkers int
 }
 
 // FeedRouter menetapkan dan melaporkan feed candle per simbol.
@@ -98,6 +103,18 @@ func (p *Publisher) DenganJadwalLilin(buffer time.Duration) *Publisher {
 // DenganFeedRouter menyuntikkan pemilih feed candle per simbol.
 func (p *Publisher) DenganFeedRouter(fr FeedRouter) *Publisher {
 	p.feed = fr
+	return p
+}
+
+// DenganScanWorkers mengatur jumlah pekerja paralel scan (clamp 1..16).
+func (p *Publisher) DenganScanWorkers(n int) *Publisher {
+	if n < 1 {
+		n = 1
+	}
+	if n > 16 {
+		n = 16
+	}
+	p.scanWorkers = n
 	return p
 }
 
@@ -169,8 +186,16 @@ func (p *Publisher) Scan(ctx context.Context) {
 	if len(jobs) == 1 {
 		p.evaluateSlot(ctx, jobs[0].symbol, jobs[0].pair, now)
 	} else if len(jobs) > 1 {
-		const maxScanWorkers = 4
-		workers := maxScanWorkers
+		// Prioritaskan LTF tercepat (M1 -> M5 -> M15 -> H1 -> H4) agar sinyal
+		// timeframe kecil tidak mengantre di belakang timeframe besar saat
+		// beberapa timeframe tutup bersamaan.
+		sort.SliceStable(jobs, func(i, j int) bool {
+			return marketfeed.ParseTimeframeDuration(jobs[i].pair.LTF) < marketfeed.ParseTimeframeDuration(jobs[j].pair.LTF)
+		})
+		workers := p.scanWorkers
+		if workers <= 0 {
+			workers = 8
+		}
 		if len(jobs) < workers {
 			workers = len(jobs)
 		}
