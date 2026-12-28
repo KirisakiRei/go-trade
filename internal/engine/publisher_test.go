@@ -524,3 +524,77 @@ func TestLatestCandleCloseFor24x7VsNY(t *testing.T) {
 		t.Fatalf("crypto W close = %v, ingin %v", got, want)
 	}
 }
+
+func TestSlotDueILA3SelaluMengikutiLTFSetelahReadyDanInvalidated(t *testing.T) {
+	pair := Pair{HTF: "H1", LTF: "M5"}
+	// Evaluasi terakhir tepat setelah candle 01:00:00Z + buffer 3s.
+	lastEval := time.Date(2026, 11, 4, 1, 0, 4, 0, time.UTC)
+	// 5 menit kemudian (01:05:04Z): candle M5 sudah tutup, candle H1 belum.
+	nextLTF := time.Date(2026, 11, 4, 1, 5, 4, 0, time.UTC)
+
+	pub3 := NewPublisher(
+		&fakeEvaluator{strategy: "ila-3.0", pairs: []Pair{pair}},
+		NewRegistry(),
+		Version{Engine: "test", Strategy: "ila-3.0"},
+		discards(),
+	).DenganJadwalLilin(3 * time.Second)
+
+	for _, status := range []signal.Status{signal.Ready, signal.Invalidated} {
+		st := &slotState{lastEvaluatedAt: lastEval, lastStatus: status}
+		if !pub3.slotDue(st, pair, nextLTF, false) {
+			t.Fatalf("ila-3.0 dengan status %q seharusnya due di close LTF %v", status, nextLTF)
+		}
+	}
+
+	// Pastikan ILA 2.0 tetap mengikuti jadwal HTF setelah INVALIDATED (tidak berubah).
+	pub2 := NewPublisher(
+		&fakeEvaluator{strategy: "ila-2.0", pairs: []Pair{pair}},
+		NewRegistry(),
+		Version{Engine: "test", Strategy: "ila-2.0"},
+		discards(),
+	).DenganJadwalLilin(3 * time.Second)
+	st2 := &slotState{lastEvaluatedAt: lastEval, lastStatus: signal.Invalidated}
+	if pub2.slotDue(st2, pair, nextLTF, false) {
+		t.Fatal("ila-2.0 setelah INVALIDATED seharusnya tetap menunggu close HTF")
+	}
+}
+
+func TestStatusIDDanNextIDTerpisahAntarStrategi(t *testing.T) {
+	pair := Pair{HTF: "H4", LTF: "M15"}
+	sym := "FOREXCOM:XAUUSD"
+
+	id2 := statusID("ila-2.0", sym, pair)
+	id3 := statusID("ila-3.0", sym, pair)
+	if id2 != "status-FOREXCOM:XAUUSD-H4-M15" {
+		t.Fatalf("statusID ila-2.0 berubah: %q", id2)
+	}
+	if id3 != "status-ila-3.0-FOREXCOM:XAUUSD-H4-M15" {
+		t.Fatalf("statusID ila-3.0 = %q, ingin status-ila-3.0-FOREXCOM:XAUUSD-H4-M15", id3)
+	}
+	if !strings.HasPrefix(id3, "status-") {
+		t.Fatalf("statusID ila-3.0 harus tetap berawalan status-: %q", id3)
+	}
+	if id2 == id3 {
+		t.Fatal("statusID ila-2.0 dan ila-3.0 tidak boleh sama")
+	}
+	if len(id3) > 64 {
+		t.Fatalf("statusID ila-3.0 terlalu panjang (%d): %q", len(id3), id3)
+	}
+
+	pub2 := NewPublisher(&fakeEvaluator{strategy: "ila-2.0"}, NewRegistry(), Version{Strategy: "ila-2.0"}, discards())
+	pub3 := NewPublisher(&fakeEvaluator{strategy: "ila-3.0"}, NewRegistry(), Version{Strategy: "ila-3.0"}, discards())
+	sig2 := pub2.nextID(sym, pair, jamBuka)
+	sig3 := pub3.nextID(sym, pair, jamBuka)
+	if !strings.HasPrefix(sig2, "sig-FXC-") {
+		t.Fatalf("nextID ila-2.0 berubah: %q", sig2)
+	}
+	if !strings.HasPrefix(sig3, "sig-ila3-FXC-") {
+		t.Fatalf("nextID ila-3.0 = %q, ingin awalan sig-ila3-FXC-", sig3)
+	}
+	if sig2 == sig3 {
+		t.Fatal("nextID ila-2.0 dan ila-3.0 tidak boleh sama pada timestamp+seq sama")
+	}
+	if len(sig3) > 64 {
+		t.Fatalf("nextID ila-3.0 terlalu panjang (%d): %q", len(sig3), sig3)
+	}
+}

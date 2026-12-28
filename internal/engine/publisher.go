@@ -569,7 +569,7 @@ func (p *Publisher) broadcastStatus(symbol string, pair Pair, status signal.Stat
 	p.broadcastMu.Lock()
 	defer p.broadcastMu.Unlock()
 	p.reg.Broadcast(Signal{
-		ID:            statusID(symbol, pair),
+		ID:            statusID(p.eval.StrategyVersion(), symbol, pair),
 		Symbol:        cleanSymbol(symbol),
 		HTF:           pair.HTF,
 		LTF:           pair.LTF,
@@ -597,8 +597,11 @@ func (p *Publisher) slotDue(st *slotState, pair Pair, now time.Time, is24x7 bool
 		return true
 	}
 
+	// ILA 3.0 mengevaluasi sentuhan HTF key level, quarter swing, SSMT, dan CISD
+	// pada setiap penutupan candle LTF. Status READY_TO_ENTRY maupun INVALIDATED
+	// tidak boleh menjatuhkan jadwal ke HTF agar bar LTF berikutnya tidak terlewat.
 	tf := pair.HTF
-	if menungguLTF(st.lastStatus) {
+	if p.eval.StrategyVersion() == "ila-3.0" || menungguLTF(st.lastStatus) {
 		tf = pair.LTF
 	}
 
@@ -699,7 +702,12 @@ func latestCandleCloseFor(tf string, t time.Time, is24x7 bool) time.Time {
 }
 
 // statusID membentuk identitas tetap untuk status menunggu satu slot.
-func statusID(symbol string, pair Pair) string {
+// ILA 2.0 mempertahankan format lama agar baris radar eksisting tetap utuh,
+// sedangkan ILA 3.0 diberi awalan strategi agar kedua engine tidak saling timpa.
+func statusID(strategy, symbol string, pair Pair) string {
+	if strategy == "ila-3.0" {
+		return "status-ila-3.0-" + symbol + "-" + pair.HTF + "-" + pair.LTF
+	}
 	return "status-" + symbol + "-" + pair.HTF + "-" + pair.LTF
 }
 
@@ -716,12 +724,16 @@ func (p *Publisher) broadcast(sig Signal) {
 // yang sama saat jam dipalsukan atau sistem sangat cepat.
 func (p *Publisher) nextID(symbol string, pair Pair, now time.Time) string {
 	p.seq++
+	prefix := "sig"
+	if p.eval != nil && p.eval.StrategyVersion() == "ila-3.0" {
+		prefix = "sig-ila3"
+	}
 	baseSym, inlineFeed := marketfeed.SplitTarget(symbol)
 	if inlineFeed != "" {
 		tag := shortFeedTag(inlineFeed)
-		return fmt.Sprintf("sig-%s-%s-%s-%s-%d-%d", tag, baseSym, pair.HTF, pair.LTF, now.UnixMilli(), p.seq)
+		return fmt.Sprintf("%s-%s-%s-%s-%s-%d-%d", prefix, tag, baseSym, pair.HTF, pair.LTF, now.UnixMilli(), p.seq)
 	}
-	return fmt.Sprintf("sig-%s-%s-%s-%d-%d", symbol, pair.HTF, pair.LTF, now.UnixNano(), p.seq)
+	return fmt.Sprintf("%s-%s-%s-%s-%d-%d", prefix, symbol, pair.HTF, pair.LTF, now.UnixNano(), p.seq)
 }
 
 func shortFeedTag(feed string) string {
