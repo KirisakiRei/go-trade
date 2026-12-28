@@ -250,39 +250,116 @@ func evaluateCandidate(
 	htfName, ltfName string,
 ) candOutcome {
 	touches := collectKLTouches(ltf, lastClosed, cycle, ltfK, c.formedTime, c.invalidTime, c.touchesKL)
-	matches := detectSSMTMatches(ltf, lastClosed, cycle, ltfK, c.dir, c.formedTime, c.invalidTime, touches)
 
-	// RnD 2A: Jika HTF key level menjadi invalid (FTM, iFVG, atau digantikan) sebelum
-	// CISD terkonfirmasi, pencarian CISD langsung batal.
+	// Evaluasi bergelombang (alur-entry.md & quarterly-theory.md §5.2):
+	// Setiap gelombang mengikuti urutan masuk HTF key level -> SSMT -> CISD.
+	// Begitu satu CISD terkonfirmasi di bar k, gelombang itu berakhir dan tidak
+	// ada CISD searah berikutnya yang boleh dipakai sampai harga kembali masuk
+	// area HTF key level (idx > k) dan terbentuk SSMT baru (ConfirmIndex > k).
+	afterIdx := -1
+	usedPairs := make(map[ssmtPairKey]bool)
+	var validUntil time.Time
 	if c.status != StatusValid {
-		if len(matches) > 0 {
-			lastMatch := matches[len(matches)-1]
-			return candOutcome{
-				rank:       rankInvalidAfterSSMT,
-				status:     StatusInvalid,
-				cand:       c,
-				firstTouch: &lastMatch.touch,
-				ssmt:       &lastMatch.ssmt,
-				note: fmt.Sprintf("HTF %s %s menjadi %s sebelum CISD terkonfirmasi, pencarian CISD batal.",
-					c.name, htfName, c.status),
-			}
-		}
-		return candOutcome{rank: rankNone}
+		validUntil = c.invalidTime
 	}
 
-	// HTF key level masih VALID.
-	if len(matches) > 0 {
-		// Cari CISD setelah syarat langkah 2 terpenuhi paling awal (matches[0].readyIdx),
-		// lalu kaitkan dengan SSMT terakhir yang terjadi <= cisd.ConfirmIndex (§4.3 & RnD 3A).
-		earliestReady := matches[0].readyIdx
-		cisd := DetectCISDAfter(ltf, ltfK, c.dir, earliestReady, time.Time{})
-		if cisd != nil && cisd.Detected {
-			chosen := matches[0]
-			for _, m := range matches {
-				if m.readyIdx <= cisd.ConfirmIndex {
-					chosen = m
+	for {
+		var waveTouches []klTouch
+		for _, t := range touches {
+			if t.idx > afterIdx {
+				waveTouches = append(waveTouches, t)
+			}
+		}
+
+		matches := detectSSMTMatchesFrom(
+			ltf, lastClosed, cycle, ltfK, c.dir,
+			c.formedTime, c.invalidTime, waveTouches,
+			afterIdx, usedPairs,
+		)
+
+		if len(matches) == 0 {
+			// Tidak ada SSMT baru pada gelombang ini.
+			if c.status != StatusValid {
+				return candOutcome{rank: rankNone}
+			}
+			if len(waveTouches) > 0 {
+				latestTouch := waveTouches[len(waveTouches)-1]
+				note := fmt.Sprintf("Harga masuk area %s %s (%s) di %s — asumsi manipulasi, menunggu SSMT %s.",
+					c.name, htfName, c.levelSummary, latestTouch.qw.Quarter, formatAllowedPairs(latestTouch.qw.Quarter))
+				if afterIdx >= 0 {
+					note = fmt.Sprintf("Setelah CISD sebelumnya, harga kembali masuk area %s %s (%s) di %s — menunggu SSMT baru %s.",
+						c.name, htfName, c.levelSummary, latestTouch.qw.Quarter, formatAllowedPairs(latestTouch.qw.Quarter))
+				}
+				if !latestTouch.inCycle {
+					note = fmt.Sprintf("Harga masuk area %s %s (%s) di luar cycle Quarterly Theory, menunggu SSMT di dalam cycle.",
+						c.name, htfName, c.levelSummary)
+				}
+				return candOutcome{
+					rank:       rankWaitSSMT,
+					status:     StatusWaitSSMT,
+					cand:       c,
+					firstTouch: &latestTouch,
+					note:       note,
 				}
 			}
+			note := fmt.Sprintf("Key level %s %s (%s) valid, menunggu harga masuk area key level & SSMT.", c.name, htfName, c.levelSummary)
+			if afterIdx >= 0 {
+				note = fmt.Sprintf("CISD sebelumnya sudah terkonfirmasi; menunggu harga kembali masuk area %s %s (%s) dan SSMT baru.", c.name, htfName, c.levelSummary)
+			}
+			return candOutcome{
+				rank:   rankWaitKL,
+				status: StatusWaitHTFKeyLevel,
+				cand:   c,
+				note:   note,
+			}
+		}
+
+		earliestReady := matches[0].readyIdx
+		minRunStart := 1
+		if afterIdx >= 0 {
+			minRunStart = afterIdx + 1
+		}
+		cisd := detectFirstCISDAfter(ltf, ltfK, c.dir, earliestReady, minRunStart, validUntil)
+		if cisd == nil || !cisd.Detected {
+			// RnD 2A: HTF key level invalid sebelum CISD gelombang ini terkonfirmasi -> batal.
+			if c.status != StatusValid {
+				lastMatch := matches[len(matches)-1]
+				return candOutcome{
+					rank:       rankInvalidAfterSSMT,
+					status:     StatusInvalid,
+					cand:       c,
+					firstTouch: &lastMatch.touch,
+					ssmt:       &lastMatch.ssmt,
+					note: fmt.Sprintf("HTF %s %s menjadi %s sebelum CISD terkonfirmasi, pencarian CISD batal.",
+						c.name, htfName, c.status),
+				}
+			}
+			// Belum ada CISD terkonfirmasi -> pakai SSMT terakhir gelombang ini, tanpa batas waktu (RnD 3A).
+			latest := matches[len(matches)-1]
+			return candOutcome{
+				rank:       rankWaitCISD,
+				status:     StatusWaitLTFCISD,
+				cand:       c,
+				firstTouch: &latest.touch,
+				ssmt:       &latest.ssmt,
+				cisd:       cisd,
+				note:       fmt.Sprintf("%s terpenuhi, menunggu CISD di %s.", latest.ssmt.Label, ltfName),
+			}
+		}
+
+		// CISD gelombang ini terkonfirmasi pada cisd.ConfirmIndex; kaitkan dengan
+		// SSMT terakhir gelombang ini yang readyIdx <= cisd.ConfirmIndex.
+		chosen := matches[0]
+		for _, m := range matches {
+			if m.readyIdx <= cisd.ConfirmIndex {
+				chosen = m
+				usedPairs[ssmtPairKey{cycleUnix: m.ssmt.CycleStart.Unix(), pair: m.ssmt.Pair}] = true
+			}
+		}
+
+		// Bila CISD terkonfirmasi tepat pada candle closed terakhir (dan HTF KL masih valid),
+		// langsung terbitkan READY_TO_ENTRY.
+		if c.status == StatusValid && cisd.ConfirmIndex == lastClosed {
 			return candOutcome{
 				rank:       rankReady,
 				status:     StatusReady,
@@ -293,42 +370,16 @@ func evaluateCandidate(
 			}
 		}
 
-		// Belum ada CISD terkonfirmasi -> pakai SSMT terakhir, tanpa batas waktu (RnD 3A).
-		latest := matches[len(matches)-1]
-		return candOutcome{
-			rank:       rankWaitCISD,
-			status:     StatusWaitLTFCISD,
-			cand:       c,
-			firstTouch: &latest.touch,
-			ssmt:       &latest.ssmt,
-			cisd:       cisd,
-			note:       fmt.Sprintf("%s terpenuhi, menunggu CISD di %s.", latest.ssmt.Label, ltfName),
+		// CISD gelombang ini sudah berlalu di bar sebelumnya (cisd.ConfirmIndex < lastClosed):
+		// tutup gelombang ini dan wajib ulang dari awal (masuk HTF KL baru -> SSMT baru -> CISD).
+		if cisd.ConfirmIndex <= afterIdx {
+			// Guard defensif agar loop selalu maju monoton.
+			break
 		}
+		afterIdx = cisd.ConfirmIndex
 	}
 
-	if len(touches) > 0 {
-		latestTouch := touches[len(touches)-1]
-		note := fmt.Sprintf("Harga masuk area %s %s (%s) di %s — asumsi manipulasi, menunggu SSMT %s.",
-			c.name, htfName, c.levelSummary, latestTouch.qw.Quarter, formatAllowedPairs(latestTouch.qw.Quarter))
-		if !latestTouch.inCycle {
-			note = fmt.Sprintf("Harga masuk area %s %s (%s) di luar cycle Quarterly Theory, menunggu SSMT di dalam cycle.",
-				c.name, htfName, c.levelSummary)
-		}
-		return candOutcome{
-			rank:       rankWaitSSMT,
-			status:     StatusWaitSSMT,
-			cand:       c,
-			firstTouch: &latestTouch,
-			note:       note,
-		}
-	}
-
-	return candOutcome{
-		rank:   rankWaitKL,
-		status: StatusWaitHTFKeyLevel,
-		cand:   c,
-		note:   fmt.Sprintf("Key level %s %s (%s) valid, menunggu harga masuk area key level & SSMT.", c.name, htfName, c.levelSummary),
-	}
+	return candOutcome{rank: rankNone}
 }
 
 func planPosition(s *ILA3Setup) {

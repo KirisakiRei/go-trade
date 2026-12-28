@@ -28,12 +28,27 @@ import (
 // terkonfirmasi pada index >= readyIdx (dan sebelum validUntil jika non-zero).
 // Hanya candle closed yang dievaluasi secara kausal.
 func DetectCISDAfter(ltf []indicators.Candle, ltfK, dir string, readyIdx int, validUntil time.Time) *CISD {
+	return detectCISDAfter(ltf, ltfK, dir, readyIdx, 1, validUntil, false)
+}
+
+// detectFirstCISDAfter mencari CISD pertama (paling awal terkonfirmasi) pada
+// index >= readyIdx dengan rangkaian dimulai >= minRunStart. Dipakai evaluator
+// agar setiap gelombang (masuk KL -> SSMT -> CISD) berakhir tepat pada CISD
+// pertama yang terkonfirmasi.
+func detectFirstCISDAfter(ltf []indicators.Candle, ltfK, dir string, readyIdx, minRunStart int, validUntil time.Time) *CISD {
+	if minRunStart < 1 {
+		minRunStart = 1
+	}
+	return detectCISDAfter(ltf, ltfK, dir, readyIdx, minRunStart, validUntil, true)
+}
+
+func detectCISDAfter(ltf []indicators.Candle, ltfK, dir string, readyIdx, minRunStart int, validUntil time.Time, pickEarliest bool) *CISD {
 	bull := dir == DirBullish
 	cs := ltf
 	if bull {
 		cs = mirrorCandles(ltf)
 	}
-	o := detectBearishCISDAfter(cs, ltf, ltfK, readyIdx, validUntil)
+	o := detectBearishCISDAfter(cs, ltf, ltfK, readyIdx, minRunStart, validUntil, pickEarliest)
 	if o == nil {
 		return nil
 	}
@@ -59,10 +74,13 @@ type cisdOutcome struct {
 	waitBreak                         bool
 }
 
-func detectBearishCISDAfter(cs, orig []indicators.Candle, ltfK string, readyIdx int, validUntil time.Time) *cisdOutcome {
+func detectBearishCISDAfter(cs, orig []indicators.Candle, ltfK string, readyIdx, minRunStart int, validUntil time.Time, pickEarliest bool) *cisdOutcome {
 	last := lastClosedIndex(cs)
 	if last < 1 || readyIdx < 0 || readyIdx > last {
 		return nil
+	}
+	if minRunStart < 1 {
+		minRunStart = 1
 	}
 	bullish := func(i int) bool { return cs[i].Close > cs[i].Open }
 
@@ -74,7 +92,7 @@ func detectBearishCISDAfter(cs, orig []indicators.Candle, ltfK string, readyIdx 
 	}
 
 	var best, pending *cisdOutcome
-	for rs := 1; rs <= last; rs++ {
+	for rs := minRunStart; rs <= last; rs++ {
 		if !bullish(rs) || bullish(rs-1) {
 			continue
 		}
@@ -134,7 +152,7 @@ func detectBearishCISDAfter(cs, orig []indicators.Candle, ltfK string, readyIdx 
 					break
 				}
 				o.model, o.key, o.confirm = model, key, k
-				if best == nil || o.confirm > best.confirm {
+				if best == nil || (pickEarliest && o.confirm < best.confirm) || (!pickEarliest && o.confirm > best.confirm) {
 					cp := *o
 					best = &cp
 				}

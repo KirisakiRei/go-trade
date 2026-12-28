@@ -80,7 +80,7 @@ services:
     env_file: ../.env
     environment:
       ENGINE_STRATEGY: ila-3.0
-      ENGINE_VERSION: "3.2.0"
+      ENGINE_VERSION: "3.2.1"
       ENGINE_GRPC_ADDR: ":9444"
 
       ENGINE_MTLS_CERT: /certs/engine-server.crt

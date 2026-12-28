@@ -131,6 +131,12 @@ func collectKLTouches(
 	return out
 }
 
+// ssmtPairKey mengidentifikasi pasangan quarter SSMT unik pada satu cycle.
+type ssmtPairKey struct {
+	cycleUnix int64
+	pair      SSMTPair
+}
+
 // detectSSMTMatches mencari seluruh pasangan (SSMT + sentuhan HTF KL) yang sah
 // secara kausal di LTF menurut RnD Opsi 1A, diurutkan naik menurut ReadyIdx lalu ConfirmIndex.
 func detectSSMTMatches(
@@ -142,6 +148,24 @@ func detectSSMTMatches(
 	klFormedTime time.Time,
 	klInvalidTime time.Time,
 	touches []klTouch,
+) []ssmtMatch {
+	return detectSSMTMatchesFrom(ltf, lastClosed, cycle, ltfK, dir, klFormedTime, klInvalidTime, touches, -1, nil)
+}
+
+// detectSSMTMatchesFrom membatasi pencarian SSMT baru hanya pada bar LTF dengan
+// index > afterIdx (digunakan untuk mengulang siklus pasca-CISD) dan mengecualikan
+// pasangan SSMT yang sudah terpakai pada gelombang CISD sebelumnya.
+func detectSSMTMatchesFrom(
+	ltf []indicators.Candle,
+	lastClosed int,
+	cycle TimeCycle,
+	ltfK string,
+	dir string,
+	klFormedTime time.Time,
+	klInvalidTime time.Time,
+	touches []klTouch,
+	afterIdx int,
+	usedPairs map[ssmtPairKey]bool,
 ) []ssmtMatch {
 	if lastClosed < 2 || len(touches) == 0 {
 		return nil
@@ -172,17 +196,17 @@ func detectSSMTMatches(
 		swingsByQ[k] = append(swingsByQ[k], sw)
 	}
 
-	type pairKey struct {
-		cycleUnix int64
-		pair      SSMTPair
-	}
-	seenPair := make(map[pairKey]bool)
+	seenPair := make(map[ssmtPairKey]bool)
 	var matches []ssmtMatch
 
 	// RnD Opsi 1A: pada quarter lebih baru, SSMT langsung sah sejak satu candle LTF
 	// (termasuk running terakhir) menembus strictly (> / <, bukan ==) level swing
 	// quarter sebelumnya dengan wick atau body.
-	for i := 0; i < len(ltf); i++ {
+	startIdx := 0
+	if afterIdx+1 > startIdx {
+		startIdx = afterIdx + 1
+	}
+	for i := startIdx; i < len(ltf); i++ {
 		c := ltf[i]
 		if !c.IsClosed && i != len(ltf)-1 {
 			continue
@@ -195,8 +219,8 @@ func detectSSMTMatches(
 		if !ok {
 			continue
 		}
-		pk := pairKey{cycleUnix: qw.CycleStart.Unix(), pair: pair}
-		if seenPair[pk] {
+		pk := ssmtPairKey{cycleUnix: qw.CycleStart.Unix(), pair: pair}
+		if seenPair[pk] || (usedPairs != nil && usedPairs[pk]) {
 			continue
 		}
 
