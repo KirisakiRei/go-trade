@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"ila-engine/pkg/indicators"
@@ -21,8 +23,14 @@ var (
 )
 
 type TradingViewProvider struct {
-	wsURL   string
-	headers http.Header
+	wsURL            string
+	headers          http.Header
+	multiplexEnabled bool
+	poolMaxConns     int
+	poolMaxSessions  int
+
+	poolMu sync.Mutex
+	pool   *tvConnPool
 }
 
 func NewTradingViewProvider() *TradingViewProvider {
@@ -31,8 +39,9 @@ func NewTradingViewProvider() *TradingViewProvider {
 	headers.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
 	return &TradingViewProvider{
-		wsURL:   "wss://data.tradingview.com/socket.io/websocket?from=chart%2F",
-		headers: headers,
+		wsURL:            "wss://data.tradingview.com/socket.io/websocket?from=chart%2F",
+		headers:          headers,
+		multiplexEnabled: envBoolDefault("TV_WS_MULTIPLEX_ENABLED", true),
 	}
 }
 
@@ -281,6 +290,23 @@ func (p *TradingViewProvider) fetch(ctx context.Context, tvSymbol, timeframe str
 		limit = 100
 	}
 
+	if p.multiplexEnabled {
+		candles, err := p.fetchPooled(ctx, tvSymbol, timeframe, resolution, limit)
+		if err == nil {
+			return candles, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errors.Is(err, errTVConnClosed) || errors.Is(err, errTVReadTimeout) {
+			return p.fetchEphemeral(ctx, tvSymbol, timeframe, resolution, limit)
+		}
+		return nil, err
+	}
+	return p.fetchEphemeral(ctx, tvSymbol, timeframe, resolution, limit)
+}
+
+func (p *TradingViewProvider) fetchEphemeral(ctx context.Context, tvSymbol, timeframe, resolution string, limit int) ([]indicators.Candle, error) {
 	dialer := websocket.DefaultDialer
 	conn, _, err := dialer.DialContext(ctx, p.wsURL, p.headers)
 	if err != nil {
@@ -307,6 +333,8 @@ func (p *TradingViewProvider) fetch(ctx context.Context, tvSymbol, timeframe str
 
 	readDeadline := time.Now().Add(8 * time.Second)
 	conn.SetReadDeadline(readDeadline)
+
+	var fallbackDU []indicators.Candle
 
 	for {
 		select {
@@ -340,60 +368,27 @@ func (p *TradingViewProvider) fetch(ctx context.Context, tvSymbol, timeframe str
 			}
 
 			method, _ := rawMap["m"].(string)
+			switch method {
+			case "symbol_error":
+				return nil, fmt.Errorf("tradingview symbol_error (%s): %s", tvSymbol, tvProtocolError(rawMap))
+			case "series_error", "critical_error", "protocol_error":
+				return nil, fmt.Errorf("tradingview %s (%s): %s", method, tvSymbol, tvProtocolError(rawMap))
+			case "series_completed":
+				if len(fallbackDU) > 0 {
+					return ValidateCandles(fallbackDU)
+				}
+				continue
+			}
+
 			if method == "timescale_update" || method == "du" {
-				pSlice, ok := rawMap["p"].([]any)
-				if !ok || len(pSlice) < 2 {
-					continue
-				}
-				dataObj, ok := pSlice[1].(map[string]any)
+				candles, ok := parseTVCandles(rawMap, timeframe)
 				if !ok {
 					continue
 				}
-				sdsObj, ok := dataObj["sds_1"].(map[string]any)
-				if !ok {
+				if method == "du" && limit > 1 && len(candles) < limit {
+					fallbackDU = candles
 					continue
 				}
-				barsList, ok := sdsObj["s"].([]any)
-				if !ok || len(barsList) == 0 {
-					continue
-				}
-
-				now := time.Now().UTC()
-				candles := make([]indicators.Candle, 0, len(barsList))
-				for _, b := range barsList {
-					barMap, ok := b.(map[string]any)
-					if !ok {
-						continue
-					}
-					vList, ok := barMap["v"].([]any)
-					if !ok || len(vList) < 5 {
-						continue
-					}
-
-					tsSec, _ := vList[0].(float64)
-					openPrice, _ := vList[1].(float64)
-					highPrice, _ := vList[2].(float64)
-					lowPrice, _ := vList[3].(float64)
-					closePrice, _ := vList[4].(float64)
-					vol := 0.0
-					if len(vList) >= 6 {
-						vol, _ = vList[5].(float64)
-					}
-
-					candleTime := time.Unix(int64(tsSec), 0).UTC()
-					isClosed := !now.Before(candleCloseTime(candleTime, timeframe))
-
-					candles = append(candles, indicators.Candle{
-						Timestamp: candleTime,
-						Open:      openPrice,
-						High:      highPrice,
-						Low:       lowPrice,
-						Close:     closePrice,
-						Volume:    vol,
-						IsClosed:  isClosed,
-					})
-				}
-
 				return ValidateCandles(candles)
 			}
 		}
