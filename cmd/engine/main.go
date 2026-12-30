@@ -32,29 +32,31 @@ import (
 	"ila-engine/internal/market"
 	"ila-engine/internal/service"
 	"ila-engine/internal/sysmetrics"
+	"ila-engine/pkg/ila"
 	"ila-engine/pkg/marketfeed"
 )
 
 func main() {
 	var (
-		addr         = flag.String("addr", env("ENGINE_GRPC_ADDR", ":9090"), "alamat dengar gRPC")
-		strategy     = flag.String("strategy", env("ENGINE_STRATEGY", "ila-2.0"), "strategi: ila-2.0 | ila-3.0")
-		symbols      = flag.String("symbols", env("ENGINE_SYMBOLS", ""), "simbol awal, pisahkan koma; kosong berarti menunggu langganan Runner")
-		interval     = flag.Duration("interval", envDuration("ENGINE_EVAL_INTERVAL", 5*time.Second), "jeda antar evaluasi")
-		candleBuffer = flag.Duration("candle-buffer", envDuration("ENGINE_CANDLE_BUFFER", 3500*time.Millisecond), "buffer setelah candle close sebelum evaluasi")
-		scanWorkers  = flag.Int("scan-workers", envInt("ENGINE_SCAN_WORKERS", 8), "jumlah pekerja paralel evaluasi slot")
-		certFile     = flag.String("tls-cert", env("ENGINE_MTLS_CERT", ""), "sertifikat server (kosong = tanpa TLS)")
-		keyFile      = flag.String("tls-key", env("ENGINE_MTLS_KEY", ""), "kunci server")
-		caFile       = flag.String("tls-ca", env("ENGINE_MTLS_CA", ""), "CA klien untuk mTLS")
-		version      = flag.String("version", env("ENGINE_VERSION", "dev"), "versi engine untuk log & sinyal")
-		verbose      = flag.Bool("v", false, "log debug")
-		logDir       = flag.String("log-dir", env("ENGINE_LOG_DIR", "/opt/data/ila-engine/logs"), "folder log harian; kosong = hanya stdout")
-		logHari      = flag.Int("log-hari", envInt("ENGINE_LOG_HARI", 7), "hari penyimpanan log sebelum dihapus")
-		logBatas     = flag.Int64("log-batas-mb", envInt64("ENGINE_LOG_BATAS_MB", 150), "batas total ukuran log dalam MB")
-		logKirim     = flag.String("log-kirim", env("ENGINE_LOG_GRPC_ADDR", ""), "alamat platform penerima log; kosong = hanya lokal")
-		logCert      = flag.String("log-cert", env("ENGINE_LOG_MTLS_CERT", ""), "sertifikat klien untuk mengirim log")
-		logKey       = flag.String("log-key", env("ENGINE_LOG_MTLS_KEY", ""), "kunci klien untuk mengirim log")
-		logCA        = flag.String("log-ca", env("ENGINE_LOG_MTLS_CA", ""), "CA platform untuk verifikasi")
+		addr           = flag.String("addr", env("ENGINE_GRPC_ADDR", ":9090"), "alamat dengar gRPC")
+		strategy       = flag.String("strategy", env("ENGINE_STRATEGY", "ila-2.0"), "strategi: ila-2.0 | ila-3.0")
+		ila2CISDLegacy = flag.Bool("ila2-cisd-legacy", envBool("ENGINE_ILA2_CISD_LEGACY", false), "rollback instan ILA 2.0 ke detektor CISD legacy v2.3.0")
+		symbols        = flag.String("symbols", env("ENGINE_SYMBOLS", ""), "simbol awal, pisahkan koma; kosong berarti menunggu langganan Runner")
+		interval       = flag.Duration("interval", envDuration("ENGINE_EVAL_INTERVAL", 5*time.Second), "jeda antar evaluasi")
+		candleBuffer   = flag.Duration("candle-buffer", envDuration("ENGINE_CANDLE_BUFFER", 3500*time.Millisecond), "buffer setelah candle close sebelum evaluasi")
+		scanWorkers    = flag.Int("scan-workers", envInt("ENGINE_SCAN_WORKERS", 8), "jumlah pekerja paralel evaluasi slot")
+		certFile       = flag.String("tls-cert", env("ENGINE_MTLS_CERT", ""), "sertifikat server (kosong = tanpa TLS)")
+		keyFile        = flag.String("tls-key", env("ENGINE_MTLS_KEY", ""), "kunci server")
+		caFile         = flag.String("tls-ca", env("ENGINE_MTLS_CA", ""), "CA klien untuk mTLS")
+		version        = flag.String("version", env("ENGINE_VERSION", "dev"), "versi engine untuk log & sinyal")
+		verbose        = flag.Bool("v", false, "log debug")
+		logDir         = flag.String("log-dir", env("ENGINE_LOG_DIR", "/opt/data/ila-engine/logs"), "folder log harian; kosong = hanya stdout")
+		logHari        = flag.Int("log-hari", envInt("ENGINE_LOG_HARI", 7), "hari penyimpanan log sebelum dihapus")
+		logBatas       = flag.Int64("log-batas-mb", envInt64("ENGINE_LOG_BATAS_MB", 150), "batas total ukuran log dalam MB")
+		logKirim       = flag.String("log-kirim", env("ENGINE_LOG_GRPC_ADDR", ""), "alamat platform penerima log; kosong = hanya lokal")
+		logCert        = flag.String("log-cert", env("ENGINE_LOG_MTLS_CERT", ""), "sertifikat klien untuk mengirim log")
+		logKey         = flag.String("log-key", env("ENGINE_LOG_MTLS_KEY", ""), "kunci klien untuk mengirim log")
+		logCA          = flag.String("log-ca", env("ENGINE_LOG_MTLS_CA", ""), "CA platform untuk verifikasi")
 	)
 	flag.Parse()
 
@@ -100,6 +102,10 @@ func main() {
 	default:
 		if *strategy != "ila-2.0" {
 			logger.Warn("strategi tidak dikenal, memakai ila-2.0", "diminta", *strategy)
+		}
+		if *ila2CISDLegacy {
+			ila.SetLegacyCISD(true)
+			logger.Warn("mode rollback aktif: ila-2.0 memakai detektor CISD legacy v2.3.0")
 		}
 		evaluator = engine.NewILA2Evaluator(service.NewILA2Service(cachedFeed))
 	}
@@ -326,6 +332,21 @@ func env(k, def string) string {
 		return v
 	}
 	return def
+}
+
+func envBool(k string, def bool) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(k)))
+	if v == "" {
+		return def
+	}
+	switch v {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return def
+	}
 }
 
 func envDuration(k string, def time.Duration) time.Duration {

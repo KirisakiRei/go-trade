@@ -67,11 +67,11 @@ func TestCISD_Kondisi3_FTMTanpaiFVG_WajibSWLFTM(t *testing.T) {
 	head := []C{{101, 102, 99.5, 100}, {100, 103, 99.8, 102}, {102, 102.5, 100.5, 101}, {101, 101.5, 99, 99.5}, {99.5, 100.5, 99.2, 100.3}}
 	ok := cisdSeries(append(append([]C{}, head...), C{100.3, 104, 100.2, 103.5}, C{103.5, 103.8, 98.5, 98.8})...)
 	bear, bull := detectBoth(t, ok)
-	if !bear.Detected || bear.Condition != CISDKondisi3 || bear.EntryPrice != 98.8 || bear.CISDLevel != 99.2 {
-		t.Fatalf("-CISD (level harus low candle pertama 99.2): %+v", bear)
+	if !bear.Detected || bear.Condition != CISDKondisi3 || bear.EntryPrice != 98.8 || bear.CISDLevel != 99.5 {
+		t.Fatalf("-CISD Model 3 (level harus open candle pertama 99.5): %+v", bear)
 	}
-	if !bull.Detected || bull.Condition != CISDKondisi3 || bull.CISDLevel != 100.8 {
-		t.Fatalf("+CISD (level harus high candle pertama 100.8): %+v", bull)
+	if !bull.Detected || bull.Condition != CISDKondisi3 || bull.CISDLevel != 100.5 {
+		t.Fatalf("+CISD Model 3 (level harus open candle pertama 100.5): %+v", bull)
 	}
 	// -CISD terjadi tetapi swing low (99) belum di-close body di bawahnya: belum terkonfirmasi.
 	no := cisdSeries(append(append([]C{}, head...), C{100.3, 104, 100.2, 103.5}, C{103.5, 103.8, 98.5, 99.2})...)
@@ -131,7 +131,7 @@ func TestCISD_Kondisi2_RangkaianDuaCandleDanBreakWajibBearish(t *testing.T) {
 }
 
 func TestCISD_Kondisi3_RetraceMinorSebelumSWLFTM(t *testing.T) {
-	// -CISD di idx6 (close 99.2 < 99.5), retrace minor di idx7 (close 99.6 tanpa tembus SL 104), lalu SWL FTM di idx8 (close 98.5 < 99).
+	// -CISD di idx6 (close 99.2 < open 99.5), retrace minor di idx7 (close 99.6 tanpa tembus SL 104), lalu SWL FTM di idx8 (close 98.5 < 99).
 	cs := cisdSeries(with(
 		C{100.3, 104, 100.2, 103.5},
 		C{103.5, 103.8, 99.1, 99.2},
@@ -139,40 +139,33 @@ func TestCISD_Kondisi3_RetraceMinorSebelumSWLFTM(t *testing.T) {
 		C{99.6, 99.7, 98.4, 98.5},
 	)...)
 	bear, bull := detectBoth(t, cs)
-	if !bear.Detected || bear.Condition != CISDKondisi3 || bear.EntryPrice != 98.5 || bear.CISDLevel != 99.2 || !bull.Detected || bull.Condition != CISDKondisi3 || bull.CISDLevel != 100.8 {
-		t.Fatalf("Kondisi 3 setelah retrace minor harus terkonfirmasi: %+v | %+v", bear, bull)
+	if !bear.Detected || bear.Condition != CISDKondisi3 || bear.EntryPrice != 98.5 || bear.CISDLevel != 99.5 || !bull.Detected || bull.Condition != CISDKondisi3 || bull.CISDLevel != 100.5 {
+		t.Fatalf("Model 3 setelah retrace minor harus terkonfirmasi dengan level open: %+v | %+v", bear, bull)
 	}
 }
 
-func TestCISD_Kondisi3_WajibTembusLowCandlePertama(t *testing.T) {
-	// Satu rangkaian bullish utuh idx4..idx7 tanpa BISI:
-	// idx4: bullish #1 dengan open=99.5, low=98.4 (wick bawah lebih rendah dari open).
-	// idx6: tetap bullish tapi membentuk SWL terbaru di 100.0 (low 100.0 < low idx5=100.5 & idx7=100.3).
-	// idx7: FTM swing high 103 (close 103.5 > 103) tanpa BISI/iFVG.
-	// idx8: close 98.9 -> sudah < open (99.5) dan < SWL 100.0 (SWL FTM), tapi >= low idx4 (98.4) -> BELUM terkonfirmasi.
-	// idx9: close 98.2 -> < low idx4 (98.4) -> baru terkonfirmasi Kondisi 3 dengan CISDLevel = 98.4 (+CISD = 101.6).
-	base := []C{
-		{101, 102, 99.5, 100},      // idx0
-		{100, 103, 99.8, 102},      // idx1: Swing High 103
-		{102, 102.5, 100.5, 101},   // idx2
-		{101, 101.5, 99.3, 99.5},   // idx3
-		{99.5, 101.2, 98.4, 101},   // idx4: bullish #1 (open=99.5, low=98.4)
-		{101, 102.2, 100.5, 102},   // idx5: bullish
-		{102, 102.8, 100.0, 102.5}, // idx6: bullish, bentuk SWL terbaru 100.0
-		{102.5, 104, 100.3, 103.5}, // idx7: bullish, FTM swing high 103 tanpa BISI
-		{103.5, 103.6, 98.6, 98.9}, // idx8: close < open 99.5 & < SWL 100.0, tapi >= low 98.4
+func TestCISD_Model3_LevelTetapOpenCandlePertama(t *testing.T) {
+	// Sesuai cisd.md: Level CISD selalu open candle pertama rangkaian (termasuk Model 3).
+	// idx4: bullish #1 open=99.5, low=98.4.
+	// idx6: bentuk SWL terbaru 100.0; idx7: FTM SWH 103 tanpa BISI/iFVG.
+	// idx8: close 98.9 < open 99.5 DAN < SWL 100.0 (SWL FTM) -> langsung konfirmasi Model 3 di 98.9!
+	cs := cisdSeries(
+		C{101, 102, 99.5, 100},      // idx0
+		C{100, 103, 99.8, 102},      // idx1: Swing High 103
+		C{102, 102.5, 100.5, 101},   // idx2
+		C{101, 101.5, 99.3, 99.5},   // idx3
+		C{99.5, 101.2, 98.4, 101},   // idx4: bullish #1 (open=99.5, low=98.4)
+		C{101, 102.2, 100.5, 102},   // idx5: bullish
+		C{102, 102.8, 100.0, 102.5}, // idx6: bullish, bentuk SWL terbaru 100.0
+		C{102.5, 104, 100.3, 103.5}, // idx7: bullish, FTM swing high 103 tanpa BISI
+		C{103.5, 103.6, 98.6, 98.9}, // idx8: close 98.9 < open 99.5 & < SWL 100.0
+	)
+	bear, bull := detectBoth(t, cs)
+	if !bear.Detected || bear.Condition != CISDKondisi3 || bear.CISDLevel != 99.5 || bear.EntryPrice != 98.9 {
+		t.Fatalf("-CISD Model 3 harus konfirmasi saat tembus open 99.5 + SWL FTM: %+v", bear)
 	}
-	bearNotYet, bullNotYet := detectBoth(t, cisdSeries(base...))
-	if (bearNotYet != nil && bearNotYet.Detected) || (bullNotYet != nil && bullNotYet.Detected) {
-		t.Fatalf("close di atas low/di bawah high candle pertama tidak boleh konfirmasi Kondisi 3: %+v | %+v", bearNotYet, bullNotYet)
-	}
-	confirmed := append(base, C{98.9, 99.0, 98.0, 98.2}) // idx9: close 98.2 < 98.4
-	bear, bull := detectBoth(t, cisdSeries(confirmed...))
-	if !bear.Detected || bear.Condition != CISDKondisi3 || bear.CISDLevel != 98.4 || bear.EntryPrice != 98.2 {
-		t.Fatalf("-CISD Kondisi 3 harus terkonfirmasi setelah tembus low 98.4: %+v", bear)
-	}
-	if !bull.Detected || bull.Condition != CISDKondisi3 || bull.CISDLevel != 101.6 || bull.EntryPrice != 101.8 {
-		t.Fatalf("+CISD Kondisi 3 harus terkonfirmasi setelah tembus high 101.6: %+v", bull)
+	if !bull.Detected || bull.Condition != CISDKondisi3 || bull.CISDLevel != 100.5 || bull.EntryPrice != 101.1 {
+		t.Fatalf("+CISD Model 3 harus konfirmasi saat tembus open 100.5 + SWH FTM: %+v", bull)
 	}
 }
 
@@ -271,5 +264,95 @@ func TestCISD_BullishPendingReasonUnmirrored(t *testing.T) {
 	}
 	if strings.Contains(bull.Details, "-3717") || strings.Contains(bull.Details, "swing high") {
 		t.Fatalf("details masih bocor ruang mirror: %q", bull.Details)
+	}
+}
+
+func TestCISD_AcuanSL_SwingLebihRendahTidakMemindahkanSLDanLevel(t *testing.T) {
+	// Contoh persis dari cisd.md ("Sapuan, Level CISD, dan Stop Loss"):
+	// - Swing high awal 101.5 (idx1).
+	// - Rangkaian naik dibuka di 96 (idx4), wick menyapu ke 102 (idx5) -> Acuan SL = 102, Level CISD = 96.
+	// - Terbentuk swing high 100 (idx7), lalu rangkaian baru open 97.5 naik ke 101 (idx9, menyapu 100 tapi tidak melewati 102).
+	// - idx10 bearish close 97.0 (< 97.5, tapi masih > 96): TIDAK boleh terkonfirmasi, pending tetap SL=102 & Level=96.
+	// - idx11 bearish close 95.5 (< 96): baru terkonfirmasi Model 1 dengan SL=102 & Level=96!
+	beforeBreak := []C{
+		{99, 100, 97, 98},          // idx0
+		{98, 101.5, 97.5, 100},     // idx1: Swing High 101.5
+		{100, 100.5, 96.5, 97},     // idx2: kanan Swing High 101.5
+		{97, 97.5, 95.8, 96},       // idx3: bearish
+		{96, 99.5, 95.9, 99},       // idx4: bullish #1 (open=96)
+		{99, 102, 98.5, 101},       // idx5: wick 102 >= 101.5 (close 101 < 101.5 -> valid) -> Acuan SL=102, Level=96
+		{101, 101.2, 97.5, 98},     // idx6: bearish (konfirmasi idx5 sebagai swing high 102)
+		{98, 100, 97.8, 99.5},      // idx7: bullish minor (calon swing high 100)
+		{99.5, 99.6, 97.2, 97.5},   // idx8: bearish (konfirmasi swing high 100)
+		{97.5, 101, 97.4, 100.2},   // idx9: bullish baru open 97.5 menyapu 100 (high 101 <= 102 -> TIDAK pindah SL!)
+		{100.2, 100.4, 96.8, 97.0}, // idx10: bearish close 97.0 (< 97.5, masih > 96) -> BELUM konfirmasi!
+	}
+	bearPend, bullPend := detectBoth(t, cisdSeries(beforeBreak...))
+	if bearPend == nil || bearPend.Detected || bearPend.ExtremeSL != 102 || bearPend.CISDLevel != 96 {
+		t.Fatalf("swing 100/101 tidak boleh memindahkan acuan SL 102 atau level 96: %+v", bearPend)
+	}
+	if bullPend == nil || bullPend.Detected || bullPend.ExtremeSL != 98 || bullPend.CISDLevel != 104 {
+		t.Fatalf("+CISD mirror swing lebih tinggi tidak boleh memindahkan SL 98 / level 104: %+v", bullPend)
+	}
+
+	confirmed := append(beforeBreak, C{97.0, 97.2, 95.0, 95.5}) // idx11: close 95.5 < 96
+	bear, bull := detectBoth(t, cisdSeries(confirmed...))
+	if !bear.Detected || bear.Condition != CISDKondisi1 || bear.ExtremeSL != 102 || bear.CISDLevel != 96 || bear.EntryPrice != 95.5 {
+		t.Fatalf("-CISD harus konfirmasi Model 1 dengan SL=102, Level=96, Entry=95.5: %+v", bear)
+	}
+	if !bull.Detected || bull.Condition != CISDKondisi1 || bull.ExtremeSL != 98 || bull.CISDLevel != 104 || bull.EntryPrice != 104.5 {
+		t.Fatalf("+CISD harus konfirmasi Model 1 dengan SL=98, Level=104, Entry=104.5: %+v", bull)
+	}
+}
+
+func TestCISD_AcuanSL_TerlewatiPindahKeRangkaianBaruDanNilaiUlangModel(t *testing.T) {
+	// Lanjutan contoh cisd.md:
+	// - Acuan awal: SL=102, Level=96 (sapuan wick di idx5).
+	// - Swing minor 100 (idx7) & 101 (idx9) tidak melewati 102 -> acuan tetap 102/96.
+	// - idx11..idx12: rangkaian naik baru dibuka di 99, menembus ke 105 (FTM terhadap swing 101, membentuk BISI idx10-12: high idx10=100.4 < low idx12=101.2).
+	// - Acuan SL pindah ke 105, Level CISD pindah ke 99, model dinilai ulang menjadi Model 2 (FTM + iFVG)!
+	// - idx13: bearish close 98.5 (< 99 & < bottom BISI 100.4 -> iFVG) -> konfirmasi Model 2 dengan SL=105, Level=99!
+	cs := cisdSeries(
+		C{99, 100, 97, 98},        // idx0
+		C{98, 101.5, 97.5, 100},   // idx1: Swing High 101.5
+		C{100, 100.5, 96.5, 97},   // idx2
+		C{97, 97.5, 95.8, 96},     // idx3
+		C{96, 99.5, 95.9, 99},     // idx4: bullish #1 (open=96)
+		C{99, 102, 98.5, 101},     // idx5: Acuan SL=102, Level=96
+		C{101, 101.2, 97.5, 98},   // idx6: bearish (swing high 102 terbentuk)
+		C{98, 100, 97.8, 99.5},    // idx7: bullish minor (swing high 100)
+		C{99.5, 99.6, 97.2, 97.5}, // idx8: bearish
+		C{97.5, 101, 97.4, 100.2}, // idx9: bullish minor (high 101 <= 102)
+		C{100.2, 100.4, 98.8, 99}, // idx10: bearish (c1 BISI: high=100.4; konfirmasi swing high 101)
+		C{99, 103, 98.9, 102.5},   // idx11: bullish baru open=99, tembus 102 & FTM swing 101 (c2 BISI)
+		C{102.5, 105, 101.2, 104}, // idx12: puncak baru 105 (c3 BISI: low=101.2 > 100.4 -> BISI!)
+		C{104, 104.2, 98.2, 98.5}, // idx13: bearish close 98.5 (< 99 & < 100.4 iFVG)
+	)
+	bear, bull := detectBoth(t, cs)
+	if !bear.Detected || bear.Condition != CISDKondisi2 || bear.ExtremeSL != 105 || bear.CISDLevel != 99 || bear.EntryPrice != 98.5 {
+		t.Fatalf("-CISD setelah acuan SL 102 terlewati harus pindah ke SL=105, Level=99, Model 2: %+v", bear)
+	}
+	if !bull.Detected || bull.Condition != CISDKondisi2 || bull.ExtremeSL != 95 || bull.CISDLevel != 101 || bull.EntryPrice != 101.5 {
+		t.Fatalf("+CISD setelah acuan SL terlewati harus pindah ke SL=95, Level=101, Model 2: %+v", bull)
+	}
+}
+
+func TestCISD_RollbackLegacyModeToggle(t *testing.T) {
+	defer SetLegacyCISD(false)
+	// Pada mode legacy v2.3.0, Model 3 masih memakai low candle pertama (99.2),
+	// sedangkan mode default terbaru memakai open (99.5).
+	head := []C{{101, 102, 99.5, 100}, {100, 103, 99.8, 102}, {102, 102.5, 100.5, 101}, {101, 101.5, 99, 99.5}, {99.5, 100.5, 99.2, 100.3}}
+	cs := cisdSeries(append(append([]C{}, head...), C{100.3, 104, 100.2, 103.5}, C{103.5, 103.8, 98.5, 98.8})...)
+
+	SetLegacyCISD(true)
+	legacy := DetectCISD(cs, DirBearish, cisdC3, cisdC3End)
+	if !legacy.Detected || legacy.CISDLevel != 99.2 {
+		t.Fatalf("mode rollback legacy harus memakai level low 99.2: %+v", legacy)
+	}
+
+	SetLegacyCISD(false)
+	current := DetectCISD(cs, DirBearish, cisdC3, cisdC3End)
+	if !current.Detected || current.CISDLevel != 99.5 {
+		t.Fatalf("mode default terbaru harus memakai level open 99.5: %+v", current)
 	}
 }

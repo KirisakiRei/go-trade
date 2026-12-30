@@ -25,7 +25,9 @@ services:
     env_file: ../.env
     environment:
       ENGINE_STRATEGY: ila-2.0
-      ENGINE_VERSION: "2.3.0"
+      ENGINE_VERSION: "2.4.0"
+      # Rollback instan ke CISD v2.3.0 tanpa rebuild: uncomment baris berikut lalu restart container engine.
+      # ENGINE_ILA2_CISD_LEGACY: "true"
 
       # Port sengaja 9443, bukan default 9090. Penerima log platform memakai
       # 9090; dua hal berbeda dengan nomor sama mudah tertukar saat menelusuri

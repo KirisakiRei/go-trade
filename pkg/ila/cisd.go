@@ -7,25 +7,36 @@ package ila
 // menjadi bullish, swing low menjadi swing high, BISI menjadi SIBI.
 //
 // -CISD (bearish):
-//   rangkaian  = candle bullish berurutan;
-//                level CISD = open candle pertama (Kondisi 1 & 2),
-//                             atau low candle pertama (Kondisi 3).
-//   puncak     = high tertinggi sejak awal rangkaian sampai candle break (Stop Loss).
-//   break      = candle pertama setelah rangkaian yang close < level CISD (close body).
+//   rangkaian  = candle bullish berurutan; level CISD = open candle pertama rangkaian
+//                yang membentuk acuan SL (berlaku untuk Model 1, 2, dan 3).
+//   acuan SL   = high tertinggi sapuan ERL di dalam C3; tidak berpindah karena swing
+//                sesudahnya yang tidak melewati acuan SL, dan pindah ke rangkaian baru
+//                bila acuan SL terlewati sebelum konfirmasi.
+//   break      = candle bearish pertama setelah rangkaian yang close < level CISD (close body).
 //   key level  = swing high LTF terbaru sebelum puncak (ERL):
-//     Kondisi 1: valid dan terkena wick puncak (level = open)
-//     Kondisi 2: FTM + BISI terbaru di rangkaian sudah iFVG (level = open)
-//     Kondisi 3: FTM + tanpa iFVG + swing low terbaru FTM setelah puncak (level = low)
-//   konfirmasi = candle (break atau sesudahnya, di dalam C3, close masih < level)
+//     Model 1: valid dan terkena wick puncak (tetap berlaku walau puncak jadi swing baru)
+//     Model 2: FTM + BISI terbaru di rangkaian sudah iFVG
+//     Model 3: FTM + tanpa iFVG + swing low terbaru FTM setelah puncak
+//   konfirmasi = candle bearish (break atau sesudahnya, di dalam C3, close < level)
 //                saat key level dan break sama-sama terpenuhi. Entry = close-nya.
-//   Struktur gugur bila sebelum konfirmasi ada high > puncak (SL tersentuh).
 
 import (
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"ila-engine/pkg/indicators"
 )
+
+// legacyCISDMode mengaktifkan kembali detektor CISD v2.3.0 untuk rollback cepat
+// lewat env ENGINE_ILA2_CISD_LEGACY tanpa perlu rebuild atau revert.
+var legacyCISDMode atomic.Bool
+
+// SetLegacyCISD mengatur apakah DetectCISD memakai detektor legacy v2.3.0.
+func SetLegacyCISD(enabled bool) { legacyCISDMode.Store(enabled) }
+
+// LegacyCISDEnabled melaporkan status mode rollback CISD legacy.
+func LegacyCISDEnabled() bool { return legacyCISDMode.Load() }
 
 // DetectCISD mencari -CISD (dir BEARISH) atau +CISD (dir BULLISH) yang
 // candle konfirmasinya berada di dalam C3 [c3Start, c3End). Hanya candle
@@ -37,7 +48,12 @@ func DetectCISD(ltf []indicators.Candle, dir string, c3Start, c3End time.Time) *
 	if bull {
 		cs = mirrorCandles(ltf)
 	}
-	o := detectBearishCISD(cs, c3Start, c3End)
+	var o *cisdOutcome
+	if legacyCISDMode.Load() {
+		o = detectBearishCISDLegacy(cs, c3Start, c3End)
+	} else {
+		o = detectBearishCISD(cs, c3Start, c3End)
+	}
 	if o == nil {
 		return nil
 	}
@@ -65,7 +81,213 @@ type cisdOutcome struct {
 	waitBreak                         bool
 }
 
+// sweepRun melacak satu rangkaian bullish beserta puncaknya secara kausal.
+type sweepRun struct {
+	runStart  int
+	peak      int
+	breakIdx  int
+	inRun     bool
+	retracing bool
+	key       *SwingERL
+	pendKind  cisdPendingKind
+}
+
+// detectBearishCISD menjalankan evaluasi kausal berbasis Acuan SL sesuai
+// "New ILA 2.0/cisd.md" bagian "Sapuan, Level CISD, dan Stop Loss":
+//   - Begitu rangkaian bullish di C3 menyapu swing high LTF terbaru, puncak sapuan
+//     menjadi acuan SL dan open candle pertama rangkaiannya menjadi level CISD.
+//   - Swing/rangkaian sesudahnya yang tidak melewati acuan SL tidak memindahkan
+//     acuan SL maupun level CISD.
+//   - Jika acuan SL terlewati sebelum konfirmasi, acuan SL & level CISD pindah ke
+//     rangkaian baru yang melewatinya dan model CISD dinilai lagi.
 func detectBearishCISD(cs []indicators.Candle, c3Start, c3End time.Time) *cisdOutcome {
+	inC3 := func(i int) bool {
+		t := cs[i].Timestamp
+		return !t.Before(c3Start) && t.Before(c3End)
+	}
+	last := len(cs) - 1
+	for last >= 0 && !cs[last].IsClosed {
+		last--
+	}
+	if last < 1 {
+		return nil
+	}
+	bullish := func(i int) bool { return cs[i].Close > cs[i].Open }
+	sweptLatestERL := func(peak int) (*SwingERL, bool) {
+		key := LatestERL(FindERL(cs[:peak+1]), ERLSwingHigh)
+		if key == nil || cs[peak].High < key.Level {
+			return key, false
+		}
+		return key, true
+	}
+
+	var anchor *sweepRun     // acuan sapuan ERL aktif di dalam C3
+	var curRun *sweepRun     // rangkaian bullish terbaru saat belum ada anchor
+	var challenger *sweepRun // rangkaian bullish terbaru saat anchor sudah aktif
+
+	for k := 1; k <= last; k++ {
+		c := cs[k]
+		if !c.Timestamp.Before(c3End) {
+			break
+		}
+		isBull := bullish(k)
+
+		if anchor == nil {
+			if isBull {
+				if !bullish(k - 1) {
+					curRun = &sweepRun{runStart: k, peak: k, breakIdx: -1, inRun: true}
+				} else if curRun != nil && curRun.inRun && c.High > cs[curRun.peak].High {
+					curRun.peak = k
+				}
+			} else if curRun != nil {
+				if curRun.inRun {
+					curRun.inRun = false
+					if c.High > cs[curRun.peak].High {
+						curRun.peak = k
+					}
+				} else if c.High > cs[curRun.peak].High {
+					curRun.peak = k
+				}
+			}
+
+			if curRun != nil && inC3(curRun.peak) {
+				if key, ok := sweptLatestERL(curRun.peak); ok {
+					curRun.key = key
+					anchor = curRun
+					curRun = nil
+					challenger = nil
+				} else {
+					continue
+				}
+			} else {
+				continue
+			}
+		} else {
+			// Perbarui pelacak challenger (rangkaian baru di bawah acuan SL) agar
+			// siap mengambil alih jika acuan SL terlewati.
+			challengerExtendedHere := false
+			if isBull {
+				if !bullish(k - 1) {
+					challenger = &sweepRun{runStart: k, peak: k, breakIdx: -1, inRun: true}
+					challengerExtendedHere = true
+				} else if challenger != nil && challenger.inRun {
+					if c.High > cs[challenger.peak].High {
+						challenger.peak = k
+						challengerExtendedHere = true
+					}
+				}
+			} else if challenger != nil && challenger.inRun {
+				challenger.inRun = false
+				if c.High > cs[challenger.peak].High {
+					challenger.peak = k
+					challengerExtendedHere = true
+				}
+			}
+
+			if anchor.breakIdx < 0 && !anchor.retracing {
+				if anchor.inRun && isBull {
+					if c.High > cs[anchor.peak].High {
+						anchor.peak = k
+					}
+					challenger = nil
+				} else if anchor.inRun && !isBull {
+					anchor.inRun = false
+					if c.High > cs[anchor.peak].High {
+						anchor.peak = k
+					}
+					challenger = nil
+				} else if !anchor.inRun && isBull {
+					anchor.retracing = true
+					if c.High > cs[anchor.peak].High {
+						anchor = challenger
+						challenger = nil
+					}
+				} else if c.High > cs[anchor.peak].High {
+					// Masih penurunan langsung pasca puncak tanpa rangkaian bullish baru.
+					anchor.peak = k
+				}
+			} else {
+				// Acuan SL sudah terbentuk (sedang retrace atau sudah break tapi belum konfirmasi).
+				// Hanya pindah jika harga melewati ketat (>) acuan SL.
+				if c.High > cs[anchor.peak].High {
+					if challenger != nil && challengerExtendedHere && inC3(challenger.peak) {
+						anchor = challenger
+						challenger = nil
+					} else {
+						anchor = nil
+						challenger = nil
+						continue
+					}
+				}
+			}
+		}
+
+		// Cek break & konfirmasi untuk anchor aktif pada candle k.
+		if anchor == nil || k <= anchor.runStart {
+			continue
+		}
+		openLevel := cs[anchor.runStart].Open
+		if c.Close >= openLevel || c.Close >= c.Open {
+			continue
+		}
+		if anchor.breakIdx < 0 {
+			anchor.breakIdx = k
+		}
+		if !inC3(anchor.peak) || !inC3(anchor.breakIdx) || !inC3(k) {
+			continue
+		}
+		cond, key, pkind := bearishKeyCondition(cs, anchor.runStart, anchor.peak, k, false)
+		anchor.key, anchor.pendKind = key, pkind
+		if cond == CISDKondisi1 || cond == CISDKondisi2 || cond == CISDKondisi3 {
+			return &cisdOutcome{
+				runStart: anchor.runStart,
+				peak:     anchor.peak,
+				breakIdx: anchor.breakIdx,
+				confirm:  k,
+				level:    openLevel,
+				cond:     cond,
+				key:      key,
+			}
+		}
+	}
+
+	// Belum terkonfirmasi: laporkan status pending dari anchor aktif (atau curRun jika belum ada sapuan).
+	if anchor != nil && inC3(anchor.peak) {
+		openLevel := cs[anchor.runStart].Open
+		o := &cisdOutcome{
+			runStart: anchor.runStart,
+			peak:     anchor.peak,
+			breakIdx: anchor.breakIdx,
+			confirm:  -1,
+			level:    openLevel,
+			key:      anchor.key,
+		}
+		if anchor.breakIdx < 0 {
+			_, key, pkind := bearishKeyCondition(cs, anchor.runStart, anchor.peak, last, false)
+			o.key, o.pendingKind, o.waitBreak = key, pkind, true
+		} else {
+			o.pendingKind, o.waitBreak = anchor.pendKind, false
+		}
+		return o
+	}
+	if curRun != nil && inC3(curRun.peak) {
+		_, key, pkind := bearishKeyCondition(cs, curRun.runStart, curRun.peak, last, false)
+		return &cisdOutcome{
+			runStart:    curRun.runStart,
+			peak:        curRun.peak,
+			breakIdx:    -1,
+			confirm:     -1,
+			level:       cs[curRun.runStart].Open,
+			key:         key,
+			pendingKind: pkind,
+			waitBreak:   true,
+		}
+	}
+	return nil
+}
+
+// detectBearishCISDLegacy mempertahankan perilaku CISD v2.3.0 untuk rollback instan.
+func detectBearishCISDLegacy(cs []indicators.Candle, c3Start, c3End time.Time) *cisdOutcome {
 	inC3 := func(i int) bool {
 		t := cs[i].Timestamp
 		return !t.Before(c3Start) && t.Before(c3End)
@@ -93,8 +315,6 @@ func detectBearishCISD(cs []indicators.Candle, c3Start, c3End time.Time) *cisdOu
 			if o.breakIdx < 0 {
 				inRun = inRun && bullish(k)
 				if !inRun && bullish(k) {
-					// Candle bullish jeda/retrace setelah penurunan mulai: rangkaian tetap
-					// hidup selama tidak menembus puncak (SL), sesuai draft cisd.md.
 					retracing = true
 					if !inC3(o.peak) {
 						alive = false
@@ -120,7 +340,6 @@ func detectBearishCISD(cs []indicators.Candle, c3Start, c3End time.Time) *cisdOu
 					breakLowIdx = k
 				}
 			} else {
-				// Sesudah break: SL tersentuh -> gugur. Retrace di atas level hanya menunda konfirmasi.
 				if c.High > cs[o.peak].High {
 					alive = false
 					break
@@ -135,19 +354,17 @@ func detectBearishCISD(cs []indicators.Candle, c3Start, c3End time.Time) *cisdOu
 					continue
 				}
 			}
-			// Puncak sapuan & break awal wajib berada di dalam C3; bila di luar C3,
-			// rangkaian ini tidak pernah bisa terkonfirmasi (hindari evaluasi key level historis).
 			if !inC3(o.peak) || !inC3(o.breakIdx) {
 				alive = false
 				break
 			}
-			cond, key, pkind := bearishKeyCondition(cs, o.runStart, o.peak, k)
+			cond, key, pkind := bearishKeyCondition(cs, o.runStart, o.peak, k, true)
 			o.key, o.pendingKind, o.waitBreak = key, pkind, false
 			if cond == CISDKondisi1 || cond == CISDKondisi2 {
 				if !inC3(o.peak) || !inC3(k) || !inC3(o.breakIdx) {
 					if !inC3(o.peak) || k == o.breakIdx || !c.Timestamp.Before(c3End) {
 						if !inC3(o.peak) || k == o.breakIdx {
-							alive = false // sapuan/break di luar C3 tidak berlaku
+							alive = false
 						}
 						break
 					}
@@ -167,7 +384,7 @@ func detectBearishCISD(cs []indicators.Candle, c3Start, c3End time.Time) *cisdOu
 				}
 				if !inC3(o.peak) || !inC3(o.breakIdx) || !inC3(k) || !inC3(breakLowIdx) {
 					if !inC3(o.peak) || !inC3(o.breakIdx) || k == breakLowIdx || !inC3(breakLowIdx) {
-						alive = false // sapuan/break di luar C3 tidak berlaku
+						alive = false
 					}
 					break
 				}
@@ -199,7 +416,7 @@ func detectBearishCISD(cs []indicators.Candle, c3Start, c3End time.Time) *cisdOu
 			continue
 		}
 		if alive && o.breakIdx < 0 && o.pendingKind == pendingNone && !o.waitBreak && inC3(o.peak) {
-			cond, key, pkind := bearishKeyCondition(cs, o.runStart, o.peak, last)
+			cond, key, pkind := bearishKeyCondition(cs, o.runStart, o.peak, last, true)
 			if cond == CISDKondisi3 || (key != nil && pkind == pendingWaitKondisi3) {
 				o.level, o.useExtreme = lowLevel, true
 			}
@@ -216,28 +433,40 @@ func detectBearishCISD(cs []indicators.Candle, c3Start, c3End time.Time) *cisdOu
 }
 
 // bearishKeyCondition mengevaluasi syarat key level -CISD pada candle k (kausal: hanya cs[0..k]).
-func bearishKeyCondition(cs []indicators.Candle, runStart, peak, k int) (CISDCondition, *SwingERL, cisdPendingKind) {
+func bearishKeyCondition(cs []indicators.Candle, runStart, peak, k int, legacyFTM bool) (CISDCondition, *SwingERL, cisdPendingKind) {
 	// Swing high terbaru yang sudah terbentuk sebelum puncak (MidIndex < peak, termasuk RightIndex == peak).
 	key := LatestERL(FindERL(cs[:peak+1]), ERLSwingHigh)
 	if key == nil {
 		return "", nil, pendingNoKey
 	}
-	// Status key level dinilai sampai candle k; swing baru sesudah puncak sengaja tidak dihitung
-	// karena swing itu terbentuk oleh puncak sapuan atau retrace minor di bawah SL.
-	ftm := false
-	for j := key.RightIndex + 1; j <= k; j++ {
-		if cs[j].Close > key.Level {
-			ftm = true
-			break
-		}
-	}
 	if cs[peak].High < key.Level {
 		return "", key, pendingNotSwept
+	}
+	upToK := cs[:k+1]
+	swingsUpToK := FindERL(upToK)
+	ftm := false
+	if legacyFTM {
+		for j := key.RightIndex + 1; j <= k; j++ {
+			if cs[j].Close > key.Level {
+				ftm = true
+				break
+			}
+		}
+	} else {
+		// Status key level mengikuti aturan key-level-erl.md secara persis: jika swing
+		// yang disapu wick sudah digantikan oleh swing puncak sapuan sebelum close di atas
+		// levelnya, swing itu berstatus REPLACED (bukan FTM) sehingga sapuan wick tetap
+		// berlaku (cisd.md: "Sapuan, Level CISD, dan Stop Loss" poin 1).
+		for _, sw := range swingsUpToK {
+			if sw.Type == ERLSwingHigh && sw.MidIndex == key.MidIndex {
+				ftm = sw.Status == StatusFTM
+				break
+			}
+		}
 	}
 	if !ftm {
 		return CISDKondisi1, key, pendingNone
 	}
-	upToK := cs[:k+1]
 	var latestBISI *FVG
 	for _, f := range FindIRL(upToK) {
 		if f.Type == FVGBISI && f.Candle2Index >= runStart && f.Candle2Index <= peak {
@@ -248,7 +477,7 @@ func bearishKeyCondition(cs []indicators.Candle, runStart, peak, k int) (CISDCon
 	if latestBISI != nil && latestBISI.Status == StatusIFVG {
 		return CISDKondisi2, key, pendingNone
 	}
-	if swl := LatestERL(FindERL(upToK), ERLSwingLow); swl != nil && swl.Status == StatusFTM && swl.InvalidIndex > peak &&
+	if swl := LatestERL(swingsUpToK, ERLSwingLow); swl != nil && swl.Status == StatusFTM && swl.InvalidIndex > peak &&
 		cs[swl.InvalidIndex].Close < cs[swl.InvalidIndex].Open {
 		return CISDKondisi3, key, pendingNone
 	}
